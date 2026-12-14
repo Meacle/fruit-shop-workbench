@@ -1,0 +1,1162 @@
+from __future__ import annotations
+
+import csv
+import io
+import os
+import re
+import sqlite3
+import tempfile
+import threading
+import webbrowser
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.database import (
+    BACKUP_DIR,
+    DB_PATH,
+    ROOT_DIR,
+    create_db_backup,
+    get_db,
+    get_settings,
+    init_schema,
+    now_str,
+    restore_db_from_file,
+    update_settings,
+)
+from app.ledger import (
+    calculate_dynamic_pricing,
+    calculate_fruit_cut_bom,
+    get_dashboard_summary,
+    get_monthly_pnl,
+    list_expiring_batches,
+    list_fruit_cut_recipes,
+    preview_daily_settlement,
+    save_daily_settlement,
+    sync_settlement_after_member_tx,
+)
+from app.scraper import (
+    compute_jin_price,
+    fetch_lingjiatang_live,
+    generate_mock_market_rows,
+    parse_market_csv_text,
+    upsert_market_rows,
+)
+from app.seed import reload_demo_data, reset_and_clear_demo_data, seed_if_empty
+
+STATIC_DIR = ROOT_DIR / "static"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_schema()
+    seed_if_empty()
+    open_url = os.environ.get("OPEN_BROWSER", "").strip()
+    if open_url:
+        threading.Timer(0.8, lambda: webbrowser.open(open_url)).start()
+    yield
+
+
+app = FastAPI(
+    title="TATA果物商店 · 本地经营工作台",
+    version="2.0.0",
+    lifespan=lifespan,
+)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# -------------------- Pydantic Schemas --------------------
+
+
+class MarketRefreshReq(BaseModel):
+    days: int = Field(default=1, ge=1, le=14)
+    keyword: str = ""
+
+
+class MarketCsvImportReq(BaseModel):
+    csv_text: str
+    default_date: str | None = None
+
+
+class MarketFavoriteReq(BaseModel):
+    name: str
+    favorite: bool | None = None
+
+
+class MemberCreateReq(BaseModel):
+    name: str
+    phone: str
+    note: str = ""
+    initial_recharge: float = Field(default=0.0, ge=0.0)
+    payment_method: str = "微信收款码"
+
+
+class MemberTxReq(BaseModel):
+    member_id: int
+    tx_type: str = Field(pattern="^(RECHARGE|CONSUME)$")
+    amount: float = Field(gt=0.0)
+    tx_date: str | None = None
+    payment_method: str = ""
+    note: str = ""
+
+
+class SettlementSaveReq(BaseModel):
+    settle_date: str
+    alipay_in: float = Field(ge=0.0)
+    wechat_in: float = Field(ge=0.0)
+    cash_in: float = Field(ge=0.0)
+    operator: str = "店长"
+    note: str = ""
+
+
+class PricingCalcReq(BaseModel):
+    mode: str = Field(default="bulk_fruit", pattern="^(bulk_fruit|snack_gift)$")
+    unit_cost: float = Field(ge=0.0)
+    loss_rate_pct: float = Field(default=8.0, ge=0.0, lt=95.0)
+    packaging_cost: float = Field(default=0.0, ge=0.0)
+    target_margin_pct: float = Field(default=45.0, ge=10.0, le=85.0)
+
+
+class BomItemInput(BaseModel):
+    fruit_name: str
+    market_fruit_name: str = ""
+    grams: float = Field(gt=0.0)
+    price_per_kg: float = Field(default=0.0, ge=0.0)
+    use_market_price: bool = True
+    process_loss_pct: float = Field(default=15.0, ge=0.0, lt=95.0)
+
+
+class BomCalcReq(BaseModel):
+    items: list[BomItemInput] = Field(default_factory=list)
+    packaging_cost: float = Field(default=1.80, ge=0.0)
+    target_margin_pct: float = Field(default=50.0, ge=10.0, le=85.0)
+
+
+class BomRecipeSaveReq(BaseModel):
+    name: str
+    box_spec: str = "标准果切盒"
+    packaging_cost: float = Field(default=1.80, ge=0.0)
+    target_margin_pct: float = Field(default=50.0, ge=10.0, le=85.0)
+    note: str = ""
+    items: list[BomItemInput] = Field(min_length=1)
+
+
+class BatchCreateReq(BaseModel):
+    item_name: str
+    category: str = Field(pattern="^(水果|果切|零食|包材)$")
+    weight_qty: float = Field(gt=0.0)
+    unit: str = "斤"
+    unit_cost: float = Field(ge=0.0)
+    purchase_date: str | None = None
+    shelf_life_days: int = Field(default=3, ge=1, le=1000)
+    note: str = ""
+
+
+class BatchConsumeReq(BaseModel):
+    used_qty: float | None = None
+    mark_cleared: bool = True
+
+
+class ShrinkageCreateReq(BaseModel):
+    batch_id: int
+    loss_qty: float = Field(gt=0.0)
+    loss_date: str | None = None
+    reason: str = "熟度过高/磕碰烂果"
+
+
+class MonthlyExpenseReq(BaseModel):
+    month: str = Field(pattern=r"^\d{4}-\d{2}$")
+    rent: float = Field(default=833.0, ge=0.0)
+    elec_kwh: float = Field(default=0.0, ge=0.0)
+    elec_rate: float = Field(default=0.70, ge=0.0)
+    water_cost: float = Field(default=0.0, ge=0.0)
+    full_time_salary: float = Field(default=0.0, ge=0.0)
+    part_time_labor: float = Field(default=0.0, ge=0.0)
+    misc_cost: float = Field(default=0.0, ge=0.0)
+    note: str = ""
+
+
+class SettingsUpdateReq(BaseModel):
+    shop_name: str | None = None
+    elec_unit_price: float | None = Field(default=None, ge=0.0)
+    default_rent: float | None = Field(default=None, ge=0.0)
+    shrinkage_warn_ratio: float | None = Field(default=None, gt=0.0, lt=1.0)
+
+
+class ClearDemoReq(BaseModel):
+    keep_market_prices: bool = True
+    keep_recipes: bool = True
+
+
+# -------------------- Page & System Health --------------------
+
+
+@app.get("/", include_in_schema=False)
+def serve_index() -> FileResponse:
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, Any]:
+    db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
+    return {
+        "status": "ok",
+        "db_file": DB_PATH.name,
+        "db_size_kb": db_size_kb,
+        "server_time": now_str(),
+    }
+
+
+# -------------------- Module 1: Comprehensive Dashboard --------------------
+
+
+@app.get("/api/dashboard")
+def api_dashboard() -> dict[str, Any]:
+    with get_db() as conn:
+        return get_dashboard_summary(conn)
+
+
+# -------------------- Module 2: Lingjiatang Market Tracker (Preserved) --------------------
+
+
+@app.get("/api/market/prices")
+def api_market_prices(
+    price_date: str = "",
+    search: str = "",
+    favorites_only: bool = False,
+) -> dict[str, Any]:
+    with get_db() as conn:
+        dates = [
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT price_date FROM market_prices ORDER BY price_date DESC LIMIT 30"
+            ).fetchall()
+        ]
+        active_date = price_date.strip() or (dates[0] if dates else date.today().isoformat())
+        fav_set = {r[0] for r in conn.execute("SELECT name FROM market_favorites").fetchall()}
+
+        sql = "SELECT * FROM market_prices WHERE price_date = ?"
+        params: list[Any] = [active_date]
+        if search.strip():
+            sql += " AND name LIKE ?"
+            params.append(f"%{search.strip()}%")
+        rows = conn.execute(sql, params).fetchall()
+
+        prev_date_row = conn.execute(
+            "SELECT MAX(price_date) FROM market_prices WHERE price_date < ?",
+            (active_date,),
+        ).fetchone()
+        prev_date = prev_date_row[0] if prev_date_row else None
+        prev_map: dict[str, float] = {}
+        if prev_date:
+            prev_map = {
+                r["name"]: float(r["max_price"])
+                for r in conn.execute(
+                    "SELECT name, max_price FROM market_prices WHERE price_date = ?",
+                    (prev_date,),
+                ).fetchall()
+            }
+
+        items: list[dict[str, Any]] = []
+        for r in rows:
+            is_fav = r["name"] in fav_set
+            if favorites_only and not is_fav:
+                continue
+            max_p = float(r["max_price"])
+            prev_max = prev_map.get(r["name"])
+            delta_kg = round(max_p - prev_max, 2) if prev_max is not None else None
+            items.append(
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "category": r["category"],
+                    "min_price": round(float(r["min_price"]), 2),
+                    "avg_price": round(float(r["avg_price"]), 2),
+                    "max_price": round(max_p, 2),
+                    "max_price_jin": compute_jin_price(max_p, r["spec"]),
+                    "max_price_gram": round(max_p / 1000.0, 4),
+                    "avg_price_jin": compute_jin_price(float(r["avg_price"]), r["spec"]),
+                    "spec": r["spec"],
+                    "price_date": r["price_date"],
+                    "source": r["source"],
+                    "updated_at": r["updated_at"],
+                    "is_favorite": is_fav,
+                    "delta_max_kg": delta_kg,
+                }
+            )
+
+        items.sort(key=lambda x: (0 if x["is_favorite"] else 1, -x["max_price"], x["name"]))
+        total_records = conn.execute("SELECT COUNT(*) FROM market_prices").fetchone()[0]
+
+        return {
+            "active_date": active_date,
+            "prev_date": prev_date,
+            "available_dates": dates,
+            "total_cached_records": total_records,
+            "count": len(items),
+            "items": items,
+        }
+
+
+@app.get("/api/market/history")
+def api_market_history(name: str = Query(..., min_length=1)) -> dict[str, Any]:
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT price_date, min_price, avg_price, max_price, spec, source
+            FROM market_prices
+            WHERE name = ?
+            ORDER BY price_date ASC
+            LIMIT 60
+            """,
+            (name.strip(),),
+        ).fetchall()
+        points = [
+            {
+                "price_date": r["price_date"],
+                "min_price": round(float(r["min_price"]), 2),
+                "avg_price": round(float(r["avg_price"]), 2),
+                "max_price": round(float(r["max_price"]), 2),
+                "max_price_jin": compute_jin_price(float(r["max_price"]), r["spec"]),
+                "spec": r["spec"],
+                "source": r["source"],
+            }
+            for r in rows
+        ]
+        return {"name": name.strip(), "points": points}
+
+
+@app.post("/api/market/refresh")
+def api_market_refresh(req: MarketRefreshReq) -> dict[str, Any]:
+    with get_db() as conn:
+        return fetch_lingjiatang_live(conn, days=req.days, keyword=req.keyword)
+
+
+@app.post("/api/market/load-mock")
+def api_market_load_mock() -> dict[str, Any]:
+    with get_db() as conn:
+        rows = generate_mock_market_rows(anchor_date=date.today() - timedelta(days=1), days=7)
+        saved = upsert_market_rows(conn, rows)
+        latest = max(r["price_date"] for r in rows)
+        return {
+            "ok": True,
+            "source": "mock",
+            "saved_count": saved,
+            "latest_date": latest,
+            "message": f"已加载近 7 日凌家塘模拟果品行情（共 {saved} 条，最新日期 {latest}）",
+        }
+
+
+@app.post("/api/market/import-csv")
+def api_market_import_csv(req: MarketCsvImportReq) -> dict[str, Any]:
+    try:
+        rows = parse_market_csv_text(req.csv_text, default_date=req.default_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    with get_db() as conn:
+        saved = upsert_market_rows(conn, rows)
+        latest = max(r["price_date"] for r in rows)
+        return {
+            "ok": True,
+            "source": "manual",
+            "saved_count": saved,
+            "latest_date": latest,
+            "message": f"成功导入 {saved} 条果品行情数据（日期 {latest}）",
+        }
+
+
+@app.post("/api/market/favorite")
+def api_market_favorite(req: MarketFavoriteReq) -> dict[str, Any]:
+    fruit_name = req.name.strip()
+    if not fruit_name:
+        raise HTTPException(status_code=400, detail="果品名称不能为空")
+    with get_db() as conn:
+        exists = conn.execute("SELECT 1 FROM market_favorites WHERE name = ?", (fruit_name,)).fetchone()
+        target_state = (not bool(exists)) if req.favorite is None else req.favorite
+        if target_state:
+            conn.execute(
+                "INSERT OR IGNORE INTO market_favorites (name, created_at) VALUES (?, ?)",
+                (fruit_name, now_str()),
+            )
+        else:
+            conn.execute("DELETE FROM market_favorites WHERE name = ?", (fruit_name,))
+        return {"name": fruit_name, "is_favorite": target_state}
+
+
+# -------------------- NEW Module: Fruit Cut BOM Costing --------------------
+
+
+@app.get("/api/fruit-cut/recipes")
+def api_list_fruit_cut_recipes() -> dict[str, Any]:
+    with get_db() as conn:
+        recipes = list_fruit_cut_recipes(conn)
+        return {"count": len(recipes), "recipes": recipes}
+
+
+@app.post("/api/fruit-cut/calculate")
+def api_calculate_fruit_cut_bom(req: BomCalcReq) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return calculate_fruit_cut_bom(
+                conn,
+                items=[i.model_dump() for i in req.items],
+                packaging_cost=req.packaging_cost,
+                target_margin_pct=req.target_margin_pct,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/fruit-cut/recipes")
+def api_create_fruit_cut_recipe(req: BomRecipeSaveReq) -> dict[str, Any]:
+    r_name = req.name.strip()
+    if not r_name:
+        raise HTTPException(status_code=400, detail="果切配方名称不能为空")
+    with get_db() as conn:
+        try:
+            calculate_fruit_cut_bom(
+                conn,
+                items=[i.model_dump() for i in req.items],
+                packaging_cost=req.packaging_cost,
+                target_margin_pct=req.target_margin_pct,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        ts = now_str()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO fruit_cut_recipes (name, box_spec, packaging_cost, target_margin_pct, note, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (r_name, req.box_spec.strip() or "标准果切盒", round(req.packaging_cost, 2), round(req.target_margin_pct, 1), req.note.strip(), ts),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】，请更换名称或直接更新原配方") from exc
+
+        recipe_id = int(cur.lastrowid)
+        for item in req.items:
+            conn.execute(
+                """
+                INSERT INTO fruit_cut_recipe_items (
+                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, process_loss_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    recipe_id,
+                    item.fruit_name.strip(),
+                    item.market_fruit_name.strip() if item.use_market_price else "",
+                    round(item.grams, 1),
+                    round(item.price_per_kg, 2),
+                    1 if item.use_market_price else 0,
+                    round(item.process_loss_pct, 1),
+                ),
+            )
+        recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
+        return recipes[0]
+
+
+@app.put("/api/fruit-cut/recipes/{recipe_id}")
+def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq) -> dict[str, Any]:
+    r_name = req.name.strip()
+    if not r_name:
+        raise HTTPException(status_code=400, detail="果切配方名称不能为空")
+    with get_db() as conn:
+        exists = conn.execute("SELECT id FROM fruit_cut_recipes WHERE id = ?", (recipe_id,)).fetchone()
+        if not exists:
+            raise HTTPException(status_code=404, detail="未找到指定果切配方")
+        try:
+            calculate_fruit_cut_bom(
+                conn,
+                items=[i.model_dump() for i in req.items],
+                packaging_cost=req.packaging_cost,
+                target_margin_pct=req.target_margin_pct,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        try:
+            conn.execute(
+                """
+                UPDATE fruit_cut_recipes
+                SET name = ?, box_spec = ?, packaging_cost = ?, target_margin_pct = ?, note = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (r_name, req.box_spec.strip() or "标准果切盒", round(req.packaging_cost, 2), round(req.target_margin_pct, 1), req.note.strip(), now_str(), recipe_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】") from exc
+
+        conn.execute("DELETE FROM fruit_cut_recipe_items WHERE recipe_id = ?", (recipe_id,))
+        for item in req.items:
+            conn.execute(
+                """
+                INSERT INTO fruit_cut_recipe_items (
+                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, process_loss_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    recipe_id,
+                    item.fruit_name.strip(),
+                    item.market_fruit_name.strip() if item.use_market_price else "",
+                    round(item.grams, 1),
+                    round(item.price_per_kg, 2),
+                    1 if item.use_market_price else 0,
+                    round(item.process_loss_pct, 1),
+                ),
+            )
+        recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
+        return recipes[0]
+
+
+@app.delete("/api/fruit-cut/recipes/{recipe_id}")
+def api_delete_fruit_cut_recipe(recipe_id: int) -> dict[str, Any]:
+    with get_db() as conn:
+        cur = conn.execute("DELETE FROM fruit_cut_recipes WHERE id = ?", (recipe_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="未找到指定果切配方")
+        return {"ok": True, "deleted_id": recipe_id}
+
+
+# -------------------- Module 3: Prepaid Card Ledger (De-sensitized) --------------------
+
+
+@app.get("/api/members")
+def api_list_members(search: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        settings = get_settings(conn)
+        reserve_ratio = float(settings.get("reserve_ratio", 0.65))
+
+        sql = "SELECT id, name, phone, referrer_note AS note, balance, total_recharged, total_consumed, created_at FROM members WHERE 1=1"
+        params: list[Any] = []
+        if search.strip():
+            q = f"%{search.strip()}%"
+            sql += " AND (name LIKE ? OR phone LIKE ? OR referrer_note LIKE ?)"
+            params.extend([q, q, q])
+        sql += " ORDER BY balance DESC, id DESC"
+        members = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        totals = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_members,
+                COALESCE(SUM(balance), 0.0) AS total_liability,
+                COALESCE(SUM(total_recharged), 0.0) AS total_recharged,
+                COALESCE(SUM(total_consumed), 0.0) AS total_consumed
+            FROM members
+            """
+        ).fetchone()
+        liability = round(float(totals["total_liability"]), 2)
+        return {
+            "summary": {
+                "total_members": int(totals["total_members"]),
+                "total_liability": liability,
+                "reserve_redline": round(liability * reserve_ratio, 2),
+                "reserve_ratio_pct": round(reserve_ratio * 100, 0),
+                "total_recharged": round(float(totals["total_recharged"]), 2),
+                "total_consumed": round(float(totals["total_consumed"]), 2),
+            },
+            "members": members,
+        }
+
+
+@app.post("/api/members")
+def api_create_member(req: MemberCreateReq) -> dict[str, Any]:
+    name = req.name.strip()
+    phone = re.sub(r"\s+", "", req.phone.strip())
+    if not name or not phone:
+        raise HTTPException(status_code=400, detail="会员姓名和手机号不能为空")
+
+    with get_db() as conn:
+        settings = get_settings(conn)
+        reserve_ratio = float(settings.get("reserve_ratio", 0.65))
+        ts = now_str()
+        today_str = date.today().isoformat()
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO members (name, phone, channel, referrer_note, balance, total_recharged, total_consumed, created_at)
+                VALUES (?, ?, '门店储值', ?, 0.0, 0.0, 0.0, ?)
+                """,
+                (name, phone, req.note.strip(), ts),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(status_code=400, detail=f"手机号 {phone} 已存在会员档案，请勿重复建档") from exc
+
+        member_id = int(cur.lastrowid)
+        locked_added = 0.0
+        warning = None
+        if req.initial_recharge > 0:
+            amt = round(req.initial_recharge, 2)
+            conn.execute(
+                "UPDATE members SET balance = ?, total_recharged = ? WHERE id = ?",
+                (amt, amt, member_id),
+            )
+            conn.execute(
+                """
+                INSERT INTO member_transactions (
+                    member_id, tx_type, amount, balance_after, tx_date, payment_method, note, created_at
+                ) VALUES (?, 'RECHARGE', ?, ?, ?, ?, '新客开卡首充', ?)
+                """,
+                (member_id, amt, amt, today_str, req.payment_method.strip() or "微信收款码", ts),
+            )
+            locked_added = round(amt * reserve_ratio, 2)
+            warning = sync_settlement_after_member_tx(conn, today_str)
+
+        member = dict(
+            conn.execute(
+                "SELECT id, name, phone, referrer_note AS note, balance, total_recharged, total_consumed, created_at FROM members WHERE id = ?",
+                (member_id,),
+            ).fetchone()
+        )
+        return {
+            "member": member,
+            "initial_recharge": round(req.initial_recharge, 2),
+            "locked_reserve_added": locked_added,
+            "settlement_warning": warning,
+        }
+
+
+@app.post("/api/members/transaction")
+def api_member_transaction(req: MemberTxReq) -> dict[str, Any]:
+    tx_date = (req.tx_date or date.today().isoformat()).strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", tx_date):
+        raise HTTPException(status_code=400, detail="交易日期格式须为 YYYY-MM-DD")
+
+    amount = round(float(req.amount), 2)
+    with get_db() as conn:
+        settings = get_settings(conn)
+        reserve_ratio = float(settings.get("reserve_ratio", 0.65))
+        member = conn.execute("SELECT * FROM members WHERE id = ?", (req.member_id,)).fetchone()
+        if not member:
+            raise HTTPException(status_code=404, detail="未找到对应会员档案")
+
+        cur_balance = round(float(member["balance"]), 2)
+        if req.tx_type == "CONSUME":
+            if amount > cur_balance + 1e-6:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"余额不足拦截：会员【{member['name']}】当前卡内余额 ¥{cur_balance:.2f}，无法核销 ¥{amount:.2f}",
+                )
+            new_balance = round(cur_balance - amount, 2)
+            new_recharged = round(float(member["total_recharged"]), 2)
+            new_consumed = round(float(member["total_consumed"]) + amount, 2)
+            pay_method = req.payment_method.strip() or "会员余额核销"
+            locked_added = 0.0
+        else:
+            new_balance = round(cur_balance + amount, 2)
+            new_recharged = round(float(member["total_recharged"]) + amount, 2)
+            new_consumed = round(float(member["total_consumed"]), 2)
+            pay_method = req.payment_method.strip() or "微信收款码"
+            locked_added = round(amount * reserve_ratio, 2)
+
+        ts = now_str()
+        conn.execute(
+            "UPDATE members SET balance = ?, total_recharged = ?, total_consumed = ? WHERE id = ?",
+            (new_balance, new_recharged, new_consumed, req.member_id),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO member_transactions (
+                member_id, tx_type, amount, balance_after, tx_date, payment_method, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (req.member_id, req.tx_type, amount, new_balance, tx_date, pay_method, req.note.strip(), ts),
+        )
+        warning = sync_settlement_after_member_tx(conn, tx_date)
+        total_liability = round(
+            float(conn.execute("SELECT COALESCE(SUM(balance), 0.0) FROM members").fetchone()[0]),
+            2,
+        )
+        return {
+            "tx_id": int(cur.lastrowid),
+            "member_id": req.member_id,
+            "member_name": member["name"],
+            "tx_type": req.tx_type,
+            "amount": amount,
+            "balance_after": new_balance,
+            "tx_date": tx_date,
+            "locked_reserve_added": locked_added,
+            "total_liability": total_liability,
+            "total_reserve_redline": round(total_liability * reserve_ratio, 2),
+            "settlement_warning": warning,
+        }
+
+
+@app.get("/api/members/transactions")
+def api_list_member_transactions(
+    member_id: int | None = None,
+    tx_type: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    search: str = "",
+    limit: int = Query(default=150, ge=1, le=1000),
+) -> dict[str, Any]:
+    with get_db() as conn:
+        sql = """
+            SELECT
+                t.*,
+                m.name AS member_name,
+                m.phone AS member_phone
+            FROM member_transactions t
+            JOIN members m ON m.id = t.member_id
+            WHERE 1=1
+        """
+        params: list[Any] = []
+        if member_id is not None:
+            sql += " AND t.member_id = ?"
+            params.append(member_id)
+        if tx_type in ("RECHARGE", "CONSUME"):
+            sql += " AND t.tx_type = ?"
+            params.append(tx_type)
+        if start_date.strip():
+            sql += " AND t.tx_date >= ?"
+            params.append(start_date.strip())
+        if end_date.strip():
+            sql += " AND t.tx_date <= ?"
+            params.append(end_date.strip())
+        if search.strip():
+            q = f"%{search.strip()}%"
+            sql += " AND (m.name LIKE ? OR m.phone LIKE ? OR t.note LIKE ?)"
+            params.extend([q, q, q])
+        sql += " ORDER BY t.tx_date DESC, t.id DESC LIMIT ?"
+        params.append(limit)
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+        rec_sum = round(sum(float(r["amount"]) for r in rows if r["tx_type"] == "RECHARGE"), 2)
+        con_sum = round(sum(float(r["amount"]) for r in rows if r["tx_type"] == "CONSUME"), 2)
+        return {
+            "count": len(rows),
+            "filtered_recharge_sum": rec_sum,
+            "filtered_consume_sum": con_sum,
+            "transactions": rows,
+        }
+
+
+# -------------------- Module 4: QR-Code Daily Settlement --------------------
+
+
+@app.get("/api/settlements/preview")
+def api_settlement_preview(
+    settle_date: str = "",
+    alipay_in: float | None = None,
+    wechat_in: float | None = None,
+    cash_in: float | None = None,
+) -> dict[str, Any]:
+    target_date = settle_date.strip() or date.today().isoformat()
+    with get_db() as conn:
+        preview = preview_daily_settlement(conn, target_date, alipay_in, wechat_in, cash_in)
+        day_txs = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT t.*, m.name AS member_name, m.phone AS member_phone
+                FROM member_transactions t
+                JOIN members m ON m.id = t.member_id
+                WHERE t.tx_date = ?
+                ORDER BY t.id DESC
+                """,
+                (target_date,),
+            ).fetchall()
+        ]
+        preview["day_transactions"] = day_txs
+        return preview
+
+
+@app.post("/api/settlements")
+def api_save_settlement(req: SettlementSaveReq) -> dict[str, Any]:
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", req.settle_date.strip()):
+        raise HTTPException(status_code=400, detail="对账日期格式须为 YYYY-MM-DD")
+    with get_db() as conn:
+        try:
+            return save_daily_settlement(
+                conn,
+                settle_date=req.settle_date.strip(),
+                alipay_in=req.alipay_in,
+                wechat_in=req.wechat_in,
+                cash_in=req.cash_in,
+                operator=req.operator,
+                note=req.note,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/settlements")
+def api_list_settlements(limit: int = Query(default=30, ge=1, le=365)) -> dict[str, Any]:
+    with get_db() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM daily_settlements ORDER BY settle_date DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        ]
+        return {"count": len(rows), "settlements": rows}
+
+
+# -------------------- Module 5: Dynamic Pricing, Freshness/Shrinkage & Store P&L --------------------
+
+
+@app.post("/api/pricing/calculate")
+def api_pricing_calc(req: PricingCalcReq) -> dict[str, Any]:
+    try:
+        return calculate_dynamic_pricing(
+            mode=req.mode,
+            unit_cost=req.unit_cost,
+            loss_rate_pct=req.loss_rate_pct,
+            packaging_cost=req.packaging_cost,
+            target_margin_pct=req.target_margin_pct,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/inventory/batches")
+def api_list_batches(status: str = "ACTIVE", category: str = "") -> dict[str, Any]:
+    today = date.today()
+    with get_db() as conn:
+        sql = "SELECT * FROM inventory_batches WHERE 1=1"
+        params: list[Any] = []
+        if status in ("ACTIVE", "CLEARED"):
+            sql += " AND status = ?"
+            params.append(status)
+        if category.strip():
+            sql += " AND category = ?"
+            params.append(category.strip())
+        sql += " ORDER BY CASE WHEN status='ACTIVE' THEN 0 ELSE 1 END, expiry_date ASC, id DESC"
+        raw_batches = conn.execute(sql, params).fetchall()
+        batches = []
+        for r in raw_batches:
+            b = dict(r)
+            exp = date.fromisoformat(r["expiry_date"])
+            b["days_left"] = (exp - today).days
+            b["remaining_value"] = round(float(r["remaining_qty"]) * float(r["unit_cost"]), 2)
+            batches.append(b)
+
+        expiring = list_expiring_batches(conn, within_days=1)
+        shrinkage = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM shrinkage_records ORDER BY loss_date DESC, id DESC LIMIT 60"
+            ).fetchall()
+        ]
+        return {
+            "batches": batches,
+            "expiring_clearance": expiring,
+            "shrinkage_records": shrinkage,
+        }
+
+
+@app.post("/api/inventory/batches")
+def api_create_batch(req: BatchCreateReq) -> dict[str, Any]:
+    name = req.item_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="进货品名不能为空")
+    p_date_str = (req.purchase_date or date.today().isoformat()).strip()
+    try:
+        p_date = date.fromisoformat(p_date_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="进货日期格式须为 YYYY-MM-DD") from exc
+
+    e_date = (p_date + timedelta(days=req.shelf_life_days)).isoformat()
+    qty = round(float(req.weight_qty), 2)
+    cost = round(float(req.unit_cost), 2)
+    total_cost = round(qty * cost, 2)
+
+    with get_db() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO inventory_batches (
+                item_name, category, weight_qty, remaining_qty, unit, unit_cost, total_cost,
+                purchase_date, shelf_life_days, expiry_date, status, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+            """,
+            (
+                name,
+                req.category,
+                qty,
+                qty,
+                req.unit.strip() or "斤",
+                cost,
+                total_cost,
+                p_date.isoformat(),
+                req.shelf_life_days,
+                e_date,
+                req.note.strip(),
+                now_str(),
+            ),
+        )
+        row = dict(conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (cur.lastrowid,)).fetchone())
+        return row
+
+
+@app.post("/api/inventory/batches/{batch_id}/clear")
+def api_clear_batch(batch_id: int, req: BatchConsumeReq) -> dict[str, Any]:
+    with get_db() as conn:
+        batch = conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone()
+        if not batch:
+            raise HTTPException(status_code=404, detail="未找到该进货批次")
+        rem = float(batch["remaining_qty"])
+        if req.used_qty is not None:
+            if req.used_qty <= 0 or req.used_qty > rem + 1e-6:
+                raise HTTPException(status_code=400, detail=f"核减数量须在 0 到 {rem:.2f} 之间")
+            new_rem = round(max(0.0, rem - req.used_qty), 2)
+        else:
+            new_rem = 0.0
+        new_status = "CLEARED" if (new_rem <= 0.001 or req.mark_cleared) else "ACTIVE"
+        if new_status == "CLEARED" and req.used_qty is None:
+            new_rem = 0.0
+        conn.execute(
+            "UPDATE inventory_batches SET remaining_qty = ?, status = ? WHERE id = ?",
+            (new_rem, new_status, batch_id),
+        )
+        return dict(conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone())
+
+
+@app.post("/api/inventory/shrinkage")
+def api_record_shrinkage(req: ShrinkageCreateReq) -> dict[str, Any]:
+    loss_date = (req.loss_date or date.today().isoformat()).strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", loss_date):
+        raise HTTPException(status_code=400, detail="报损日期格式须为 YYYY-MM-DD")
+
+    with get_db() as conn:
+        batch = conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (req.batch_id,)).fetchone()
+        if not batch:
+            raise HTTPException(status_code=404, detail="未找到对应进货批次")
+        rem = round(float(batch["remaining_qty"]), 2)
+        loss_qty = round(float(req.loss_qty), 2)
+        if loss_qty > rem + 1e-6:
+            raise HTTPException(
+                status_code=400,
+                detail=f"报损数量 ({loss_qty}{batch['unit']}) 超过该批次当前剩余库存 ({rem}{batch['unit']})",
+            )
+
+        unit_cost = round(float(batch["unit_cost"]), 2)
+        loss_amount = round(loss_qty * unit_cost, 2)
+        new_rem = round(max(0.0, rem - loss_qty), 2)
+        new_status = "CLEARED" if new_rem <= 0.001 else batch["status"]
+
+        conn.execute(
+            "UPDATE inventory_batches SET remaining_qty = ?, status = ? WHERE id = ?",
+            (new_rem, new_status, req.batch_id),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO shrinkage_records (
+                batch_id, item_name, loss_qty, unit_cost, loss_amount, loss_date, reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (req.batch_id, batch["item_name"], loss_qty, unit_cost, loss_amount, loss_date, req.reason.strip(), now_str()),
+        )
+        record = dict(conn.execute("SELECT * FROM shrinkage_records WHERE id = ?", (cur.lastrowid,)).fetchone())
+        return {
+            "record": record,
+            "batch_remaining_qty": new_rem,
+            "batch_status": new_status,
+        }
+
+
+@app.get("/api/pnl")
+def api_get_pnl(month: str = "") -> dict[str, Any]:
+    target_month = month.strip() or date.today().strftime("%Y-%m")
+    if not re.match(r"^\d{4}-\d{2}$", target_month):
+        raise HTTPException(status_code=400, detail="月份格式须为 YYYY-MM")
+    with get_db() as conn:
+        return get_monthly_pnl(conn, target_month)
+
+
+@app.put("/api/pnl/expenses")
+def api_save_monthly_expenses(req: MonthlyExpenseReq) -> dict[str, Any]:
+    elec_cost = round(req.elec_kwh * req.elec_rate, 2)
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO monthly_expenses (
+                month, rent, elec_kwh, elec_rate, elec_cost, water_cost,
+                full_time_salary, part_time_labor, misc_cost, note, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(month) DO UPDATE SET
+                rent = excluded.rent,
+                elec_kwh = excluded.elec_kwh,
+                elec_rate = excluded.elec_rate,
+                elec_cost = excluded.elec_cost,
+                water_cost = excluded.water_cost,
+                full_time_salary = excluded.full_time_salary,
+                part_time_labor = excluded.part_time_labor,
+                misc_cost = excluded.misc_cost,
+                note = excluded.note,
+                updated_at = excluded.updated_at
+            """,
+            (
+                req.month,
+                round(req.rent, 2),
+                round(req.elec_kwh, 2),
+                round(req.elec_rate, 4),
+                elec_cost,
+                round(req.water_cost, 2),
+                round(req.full_time_salary, 2),
+                round(req.part_time_labor, 2),
+                round(req.misc_cost, 2),
+                req.note.strip(),
+                now_str(),
+            ),
+        )
+        return get_monthly_pnl(conn, req.month)
+
+
+@app.get("/api/pnl/export-csv")
+def api_export_pnl_csv(month: str = "") -> Response:
+    target_month = month.strip() or date.today().strftime("%Y-%m")
+    if not re.match(r"^\d{4}-\d{2}$", target_month):
+        raise HTTPException(status_code=400, detail="月份格式须为 YYYY-MM")
+    with get_db() as conn:
+        pnl = get_monthly_pnl(conn, target_month)
+        settings = get_settings(conn)
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([f"{settings.get('shop_name', 'TATA果物商店')} - 月度经营损益表 ({target_month})"])
+    writer.writerow(["导出时间", now_str(), "统计周期", f"{pnl['period']['start']} 至 {pnl['period']['end']}"])
+    writer.writerow([])
+    writer.writerow(["一、月度经营损益核心科目 (权责发生制/核销制)", "金额 (元)", "口径说明"])
+    writer.writerow(["1. 本月真实总营收", f"{pnl['revenue']['true_revenue']:.2f}", "散客真实营收 + 会员刷卡核销额（不含未核销充卡）"])
+    writer.writerow(["   - 其中：散客真实营收", f"{pnl['revenue']['walkin_revenue']:.2f}", "三端收款总额剥离当日会员充卡额"])
+    writer.writerow(["   - 其中：会员刷卡核销额", f"{pnl['revenue']['member_consume']:.2f}", "会员消费扣减卡余额确认营收"])
+    writer.writerow(["   [附注] 本月总现金流入", f"{pnl['revenue']['total_cash_in']:.2f}", f"含本月新增会员充卡负债 {pnl['revenue']['member_recharge']:.2f} 元"])
+    writer.writerow(["2. 减：本月进货及包材总成本", f"{pnl['purchase_cost']['total']:.2f}", "水果/果切原料/零食/包材批次总进货额"])
+    for cat_name, cat_val in pnl["purchase_cost"]["by_category"].items():
+        writer.writerow([f"   - {cat_name}进货成本", f"{cat_val:.2f}", ""])
+    writer.writerow(["3. 减：本月烂果报损金额", f"{pnl['shrinkage_loss']:.2f}", "按对应批次进货单价折算"])
+    exp = pnl["expenses"]
+    writer.writerow(["4. 减：本月固定开支合计", f"{pnl['fixed_expenses_total']:.2f}", ""])
+    writer.writerow(["   - 房租摊销", f"{exp['rent']:.2f}", "月度摊销"])
+    writer.writerow(["   - 电费", f"{exp['elec_cost']:.2f}", f"{exp['elec_kwh']} 度 * {exp['elec_rate']} 元/度"])
+    writer.writerow(["   - 水费", f"{exp['water_cost']:.2f}", ""])
+    writer.writerow(["   - 全职运营底薪", f"{exp['full_time_salary']:.2f}", ""])
+    writer.writerow(["   - 兼职人工", f"{exp['part_time_labor']:.2f}", ""])
+    writer.writerow(["   - 杂费", f"{exp['misc_cost']:.2f}", exp.get("note", "")])
+    writer.writerow(["5. 本月经营净利润", f"{pnl['net_profit']:.2f}", f"净利率 {pnl['net_margin_pct']:.2f}% / 综合毛利率 {pnl['gross_margin_pct']:.2f}%"])
+    writer.writerow([])
+    writer.writerow(["二、进货备付金风控红线核验", "金额 (元)", "风控约束"])
+    writer.writerow(["当前全店未消费会员卡总负债", f"{pnl['prepaid_liability']:.2f}", "全店储值卡待核销总额"])
+    writer.writerow(["进货备付金红线 (65% 锁定)", f"{pnl['reserve_redline']:.2f}", "专款留存保障后续鲜果采购兑付，严禁挪作非进货开支"])
+
+    csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
+    filename = f"tata_fruit_pnl_{target_month}.csv"
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# -------------------- Settings & SSOT Database Backup/Reset --------------------
+
+
+@app.get("/api/settings")
+def api_get_settings() -> dict[str, Any]:
+    with get_db() as conn:
+        settings = get_settings(conn)
+    backups = [
+        {
+            "name": p.name,
+            "size_kb": round(p.stat().st_size / 1024.0, 1),
+            "created_at": datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        for p in sorted(BACKUP_DIR.glob("fruit_shop_*.db"), key=lambda x: x.stat().st_mtime, reverse=True)[:15]
+    ]
+    db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
+    return {
+        "settings": settings,
+        "db_path": str(DB_PATH),
+        "db_size_kb": db_size_kb,
+        "recent_backups": backups,
+    }
+
+
+@app.put("/api/settings")
+def api_update_settings(req: SettingsUpdateReq) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    if req.shop_name is not None and req.shop_name.strip():
+        updates["shop_name"] = req.shop_name.strip()
+    if req.elec_unit_price is not None:
+        updates["elec_unit_price"] = round(req.elec_unit_price, 4)
+    if req.default_rent is not None:
+        updates["default_rent"] = round(req.default_rent, 2)
+    if req.shrinkage_warn_ratio is not None:
+        updates["shrinkage_warn_ratio"] = round(req.shrinkage_warn_ratio, 4)
+
+    with get_db() as conn:
+        new_settings = update_settings(conn, updates)
+        return {"ok": True, "settings": new_settings}
+
+
+@app.get("/api/system/backup-db")
+def api_download_db_backup() -> StreamingResponse:
+    snap = create_db_backup(tag="export")
+    download_name = f"tata_fruit_shop_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db"
+
+    def iterfile():
+        with open(snap, "rb") as f:
+            yield from iter(lambda: f.read(65536), b"")
+
+    return StreamingResponse(
+        iterfile(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
+    )
+
+
+@app.post("/api/system/create-local-backup")
+def api_create_local_backup() -> dict[str, Any]:
+    snap = create_db_backup(tag="snapshot")
+    return {
+        "ok": True,
+        "filename": snap.name,
+        "path": str(snap),
+        "size_kb": round(snap.stat().st_size / 1024.0, 1),
+    }
+
+
+@app.post("/api/system/restore-db")
+async def api_restore_db(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    if len(raw) < 4096 or not raw.startswith(b"SQLite format 3"):
+        raise HTTPException(status_code=400, detail="上传的文件不是有效的 SQLite3 数据库文件")
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".db") as tmp:
+        tmp.write(raw)
+        tmp_path = Path(tmp.name)
+    try:
+        restore_db_from_file(tmp_path)
+    except ValueError as exc:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "message": "数据库恢复成功，原库已自动归档至 backups 目录"}
+
+
+@app.post("/api/system/clear-demo")
+def api_clear_demo(req: ClearDemoReq) -> dict[str, Any]:
+    info = reset_and_clear_demo_data(
+        keep_market_prices=req.keep_market_prices,
+        keep_recipes=req.keep_recipes,
+    )
+    return {
+        "ok": True,
+        "backup_file": info["backup_file"],
+        "message": f"已清空全部演示账务数据并正式启用新账本（原数据已自动备份至 backups/{info['backup_file']}）",
+    }
+
+
+@app.post("/api/system/reseed-demo")
+def api_reseed_demo() -> dict[str, Any]:
+    reload_demo_data(keep_live_market=True)
+    return {"ok": True, "message": "已重新加载 TATA果物商店 演示数据（保留本地凌家塘实盘行情）"}

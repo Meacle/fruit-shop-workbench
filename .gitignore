@@ -1,0 +1,26 @@
+# Local SQLite databases & backups (NEVER commit store financial data)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backups/
+
+# Python virtual environments & bytecode
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Frontend build / Node dependencies
+node_modules/
+dist/
+
+# Environment & OS metadata
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini
