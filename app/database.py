@@ -300,6 +300,130 @@ CREATE TABLE IF NOT EXISTS auth_audit_logs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_user_id INTEGER,
+    actor_username TEXT NOT NULL DEFAULT '',
+    actor_name TEXT NOT NULL DEFAULT '',
+    module TEXT NOT NULL DEFAULT 'auth',
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    client_ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oa_attendance (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    work_date TEXT NOT NULL,
+    clock_in_at TEXT NOT NULL,
+    clock_out_at TEXT NOT NULL DEFAULT '',
+    clock_in_ip TEXT NOT NULL DEFAULT '',
+    clock_out_ip TEXT NOT NULL DEFAULT '',
+    hours REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'WORKING' CHECK(status IN ('WORKING', 'COMPLETED', 'ADJUSTED')),
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oa_shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_date TEXT NOT NULL,
+    shift_slot TEXT NOT NULL CHECK(shift_slot IN ('morning', 'middle', 'evening')),
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE(shift_date, shift_slot, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS oa_sop_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_type TEXT NOT NULL CHECK(shift_type IN ('open', 'close')),
+    title TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oa_sop_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL REFERENCES oa_sop_templates(id) ON DELETE CASCADE,
+    sop_date TEXT NOT NULL,
+    completed_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    completed_by_name TEXT NOT NULL DEFAULT '',
+    completed_at TEXT NOT NULL,
+    UNIQUE(template_id, sop_date)
+);
+
+CREATE TABLE IF NOT EXISTS oa_handovers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('normal', 'urgent')),
+    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'DONE')),
+    handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    handled_by_name TEXT NOT NULL DEFAULT '',
+    handled_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS oa_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    approval_type TEXT NOT NULL CHECK(approval_type IN ('petty_cash', 'large_shrinkage')),
+    title TEXT NOT NULL,
+    amount REAL NOT NULL CHECK(amount > 0),
+    description TEXT NOT NULL DEFAULT '',
+    photo_path TEXT NOT NULL DEFAULT '',
+    batch_id INTEGER REFERENCES inventory_batches(id) ON DELETE SET NULL,
+    loss_qty REAL NOT NULL DEFAULT 0.0,
+    expense_month TEXT NOT NULL DEFAULT '',
+    applicant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    applicant_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    reviewer_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    reviewer_name TEXT NOT NULL DEFAULT '',
+    review_note TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT NOT NULL DEFAULT '',
+    posted_ref TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oa_announcements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    require_confirm INTEGER NOT NULL DEFAULT 1,
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oa_announcement_reads (
+    announcement_id INTEGER NOT NULL REFERENCES oa_announcements(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    read_at TEXT NOT NULL,
+    PRIMARY KEY(announcement_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS oa_restock_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '水果',
+    urgency TEXT NOT NULL DEFAULT 'normal' CHECK(urgency IN ('normal', 'urgent')),
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PURCHASED')),
+    reported_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    reported_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    purchased_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    purchased_by_name TEXT NOT NULL DEFAULT '',
+    purchased_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE INDEX IF NOT EXISTS idx_market_date ON market_prices(price_date DESC, name);
 CREATE INDEX IF NOT EXISTS idx_market_name ON market_prices(name, price_date ASC);
 CREATE INDEX IF NOT EXISTS idx_member_tx_date ON member_transactions(tx_date DESC, tx_type);
@@ -315,6 +439,13 @@ CREATE INDEX IF NOT EXISTS idx_snack_batches_product ON snack_batches(product_id
 CREATE INDEX IF NOT EXISTS idx_snack_batches_expiry ON snack_batches(status, expiry_date ASC);
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_auth_audit_created ON auth_audit_logs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_module ON audit_logs(module, id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_username, id DESC);
+CREATE INDEX IF NOT EXISTS idx_oa_attendance_user_date ON oa_attendance(user_id, work_date DESC);
+CREATE INDEX IF NOT EXISTS idx_oa_shifts_date ON oa_shifts(shift_date, shift_slot);
+CREATE INDEX IF NOT EXISTS idx_oa_approvals_status ON oa_approvals(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_oa_restock_status ON oa_restock_requests(status, created_at DESC);
 """
 
 
@@ -498,6 +629,63 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
             """,
             (f_name, loss_val, ts),
         )
+
+    # 9. v3.2.0 补齐 users 时薪与受信任设备字段、user_sessions 信任标记
+    user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "hourly_rate" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN hourly_rate REAL NOT NULL DEFAULT 0.0")
+    if "allow_trusted_device" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN allow_trusted_device INTEGER NOT NULL DEFAULT 0")
+
+    sess_cols = {r[1] for r in conn.execute("PRAGMA table_info(user_sessions)").fetchall()}
+    if "is_trusted_device" not in sess_cols:
+        conn.execute("ALTER TABLE user_sessions ADD COLUMN is_trusted_device INTEGER NOT NULL DEFAULT 0")
+
+    # 10. 迁移历史安全审计日志到持久化全量审计表 audit_logs（仅当 audit_logs 为空）
+    audit_cnt = conn.execute("SELECT COUNT(*) FROM audit_logs").fetchone()[0]
+    if audit_cnt == 0:
+        old_logs = conn.execute(
+            "SELECT actor_username, action, target_username, detail, client_ip, created_at FROM auth_audit_logs ORDER BY id ASC"
+        ).fetchall()
+        for ol in old_logs:
+            conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    actor_user_id, actor_username, actor_name, module, action, target, summary, client_ip, created_at
+                ) VALUES (NULL, ?, ?, 'auth', ?, ?, ?, ?, ?)
+                """,
+                (
+                    ol["actor_username"] or "system",
+                    ol["actor_username"] or "system",
+                    ol["action"],
+                    ol["target_username"] or "",
+                    ol["detail"] or "",
+                    ol["client_ip"] or "",
+                    ol["created_at"],
+                ),
+            )
+
+    # 11. 初始化默认开闭店 SOP 检查模板（仅当为空）
+    sop_cnt = conn.execute("SELECT COUNT(*) FROM oa_sop_templates").fetchone()[0]
+    if sop_cnt == 0:
+        default_sops = [
+            ("open", "检查风幕柜与冷柜温度（2 到 6 摄氏度）", 10),
+            ("open", "核对 30 天临期零食与今日临期鲜果", 20),
+            ("open", "果切台、砧板与刀具清洁消毒", 30),
+            ("open", "检查收款码、果切盒、冰袋与手提袋余量", 40),
+            ("close", "完成当日打烊对账并核对四渠道收款", 50),
+            ("close", "果切台清洁收尾并将原料密封冷藏", 60),
+            ("close", "登记烂果报损与缺货耗材提报", 70),
+            ("close", "关闭门店照明与非制冷电源并锁门", 80),
+        ]
+        for s_type, s_title, s_order in default_sops:
+            conn.execute(
+                """
+                INSERT INTO oa_sop_templates (shift_type, title, sort_order, is_active, created_at)
+                VALUES (?, ?, ?, 1, ?)
+                """,
+                (s_type, s_title, s_order, ts),
+            )
 
 
 def init_schema(db_path: Path | None = None) -> None:

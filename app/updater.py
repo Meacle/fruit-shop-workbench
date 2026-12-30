@@ -16,7 +16,7 @@ import httpx
 
 from app.database import create_db_backup, now_str
 
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 RESTART_FLAG_NAME = ".restart_requested"
 UPDATE_META_FILE = ".update_commit"
 
@@ -230,6 +230,8 @@ def apply_zip_overlay(zip_bytes: bytes, root_dir: Path) -> list[str]:
                 continue
             top = Path(rel).parts[0]
             if top in PROTECTED_TOP_ENTRIES:
+                continue
+            if rel.startswith("static/uploads/"):
                 continue
             if rel.lower().endswith(PROTECTED_SUFFIXES):
                 continue

@@ -1,6 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
+import { openRestockModal } from "/static/js/views-oa.js?v=3.2.0";
 
 /* =========================================================================
  * MODULE: 食品进货台账 (Food Purchase Ledger)
@@ -185,6 +186,7 @@ export async function renderPurchaseLedgerView() {
   const canEdit = hasPerm("purchase:edit");
   const canDelete = hasPerm("purchase:delete");
   const canExport = hasPerm("purchase:export");
+  const showFin = canViewFinance();
 
   const sticky = state.purchaseSticky;
   const filters = state.purchaseFilter;
@@ -201,6 +203,10 @@ export async function renderPurchaseLedgerView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="pl-restock-btn" class="btn btn-primary">
+            ${icon("plus", 15)}
+            <span>提报缺货 / 耗材</span>
+          </button>
           <button type="button" id="pl-import-json-btn" class="btn btn-outline ${canEdit ? "" : "hidden"}">
             ${icon("upload", 15)}
             <span>导入旧台账 JSON</span>
@@ -221,11 +227,11 @@ export async function renderPurchaseLedgerView() {
           </div>
           <div class="text-3xl font-bold num"><span id="pl-stat-count">0</span> <span class="text-xs font-normal" style="color: var(--ink-muted);">笔</span></div>
         </div>
-        <div class="panel p-4 flex flex-col justify-between gap-1.5">
+        <div class="panel p-4 flex flex-col justify-between gap-1.5 ${showFin ? "" : "hidden"}">
           <span class="text-xs font-semibold" style="color: var(--ink-secondary);">累计运费</span>
           <div id="pl-stat-freight" class="text-3xl font-bold num" style="color: var(--amber-ink);">¥0.00</div>
         </div>
-        <div class="panel-brand p-4 flex flex-col justify-between gap-1.5">
+        <div class="panel-brand p-4 flex flex-col justify-between gap-1.5 ${showFin ? "" : "hidden"}">
           <span class="text-xs font-bold" style="color: var(--brand-orange-hover);">累计进货总金额</span>
           <div id="pl-stat-amount" class="text-3xl font-bold num" style="color: var(--brand-orange-hover);">¥0.00</div>
         </div>
@@ -405,9 +411,7 @@ export async function renderPurchaseLedgerView() {
                 <th>品种</th>
                 <th>规格</th>
                 <th class="text-right">数量</th>
-                <th class="text-right">单价</th>
-                <th class="text-right">运费</th>
-                <th class="text-right">金额</th>
+                ${showFin ? `<th class="text-right">单价</th><th class="text-right">运费</th><th class="text-right">金额</th>` : ""}
                 <th>生产日期</th>
                 <th>保质期限</th>
                 <th>进货凭证编号</th>
@@ -506,12 +510,14 @@ export async function renderPurchaseLedgerView() {
     const totalFreight = list.reduce((s, r) => s + Number(r.freight || 0), 0);
     const scopeText = filters.range === "month" ? "本月" : filters.range === "all" ? "全部" : "自定义";
     q("#pl-stat-count").textContent = String(list.length);
-    q("#pl-stat-freight").textContent = fmtMoney(totalFreight);
-    q("#pl-stat-amount").textContent = fmtMoney(totalAmount);
+    q("#pl-stat-freight").textContent = showFin ? fmtMoney(totalFreight) : "已脱敏";
+    q("#pl-stat-amount").textContent = showFin ? fmtMoney(totalAmount) : "已脱敏";
     q("#pl-scope-badge").textContent = scopeText;
     q("#pl-exp-filtered-cnt").textContent = `当前显示 ${list.length} 笔`;
     q("#pl-exp-all-cnt").textContent = `共 ${allRecords.length} 笔记录`;
-    q("#pl-list-meta").textContent = `显示 ${list.length} 笔 / 本地共 ${allRecords.length} 笔 · 运费 ${fmtMoney(totalFreight)} · 金额合计 ${fmtMoney(totalAmount)}`;
+    q("#pl-list-meta").textContent = showFin
+      ? `显示 ${list.length} 笔 / 本地共 ${allRecords.length} 笔 · 运费 ${fmtMoney(totalFreight)} · 金额合计 ${fmtMoney(totalAmount)}`
+      : `显示 ${list.length} 笔 / 本地共 ${allRecords.length} 笔 · 财务单价与金额已脱敏`;
   };
 
   const renderLists = () => {
@@ -562,9 +568,13 @@ export async function renderPurchaseLedgerView() {
             <td class="max-w-[140px] truncate text-xs" style="color: var(--ink-secondary);" title="${escapeHtml(r.variety)}">${escapeHtml(r.variety)}</td>
             <td class="whitespace-nowrap">${escapeHtml(r.spec)}</td>
             <td class="text-right num whitespace-nowrap">${escapeHtml(fmtQty(r.quantity))}</td>
-            <td class="text-right num whitespace-nowrap">${Number(r.unitPrice || 0).toFixed(2)}</td>
-            <td class="text-right num whitespace-nowrap">${Number(r.freight || 0).toFixed(2)}</td>
-            <td class="text-right num font-bold whitespace-nowrap" style="color: var(--brand-orange-hover);">${Number(r.amount || 0).toFixed(2)}</td>
+            ${
+              showFin
+                ? `<td class="text-right num whitespace-nowrap">${Number(r.unitPrice || 0).toFixed(2)}</td>
+                   <td class="text-right num whitespace-nowrap">${Number(r.freight || 0).toFixed(2)}</td>
+                   <td class="text-right num font-bold whitespace-nowrap" style="color: var(--brand-orange-hover);">${Number(r.amount || 0).toFixed(2)}</td>`
+                : ""
+            }
             <td class="whitespace-nowrap num text-xs">${escapeHtml(r.prodDate)}</td>
             <td class="text-xs max-w-[120px] truncate" title="${escapeHtml(r.shelfLife)}">${escapeHtml(r.shelfLife)}</td>
             <td class="text-xs num max-w-[140px] truncate" title="${escapeHtml(r.receiptNo)}">${escapeHtml(r.receiptNo)}</td>
@@ -617,12 +627,11 @@ export async function renderPurchaseLedgerView() {
                   <span class="text-sm font-bold">${escapeHtml(r.foodName)}</span>
                   ${r.variety ? `<span class="badge badge-neutral">${escapeHtml(r.variety)}</span>` : ""}
                 </div>
-                <span class="text-sm font-bold num" style="color: var(--brand-orange-hover);">${fmtMoney(r.amount)}</span>
+                <span class="text-sm font-bold num" style="color: var(--brand-orange-hover);">${showFin ? fmtMoney(r.amount) : "已脱敏"}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2 text-xs num mt-1.5" style="color: var(--ink-secondary);">
                 <span class="badge badge-brand">${escapeHtml(r.spec || "-")} x ${escapeHtml(fmtQty(r.quantity))}</span>
-                <span>单价 ${fmtMoney(r.unitPrice)}</span>
-                <span>运费 ${fmtMoney(r.freight || 0)}</span>
+                ${showFin ? `<span>单价 ${fmtMoney(r.unitPrice)}</span><span>运费 ${fmtMoney(r.freight || 0)}</span>` : ""}
               </div>
               <div class="flex items-center justify-between gap-2 text-xs mt-1.5 w-full" style="color: var(--ink-muted);">
                 <span class="truncate">${escapeHtml(r.purchaseDate)} · ${escapeHtml(r.supplier)}</span>
@@ -1070,6 +1079,10 @@ export async function renderPurchaseLedgerView() {
     }
     const delBtn = e.target.closest("[data-pl-delete]");
     if (delBtn) openDeleteConfirm(Number(delBtn.dataset.plDelete));
+  });
+
+  q("#pl-restock-btn")?.addEventListener("click", () => {
+    openRestockModal();
   });
 
   // 移动端卡片流展开编辑（同样支持双向计算与防覆盖）

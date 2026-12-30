@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=3.2.0";
 
 /* =========================================================================
  * UNIFIED MODULE: 商品定价中心 (果切多拼 BOM + 整果 / 礼盒双口径定价)
@@ -148,9 +148,68 @@ export async function renderFruitCutBomView() {
   await renderPricingCenterView();
 }
 
+async function renderStandardRecipeView(root) {
+  const res = await apiRequest("/api/fruit-cut/recipes");
+  const recipes = res.recipes || [];
+  const cards = recipes.length
+    ? recipes
+        .map((r) => {
+          const c = r.costing || {};
+          const items = (c.items || [])
+            .map(
+              (it) => `
+              <tr>
+                <td class="font-semibold">${escapeHtml(it.fruit_name)}</td>
+                <td class="text-right num font-bold">${fmtNum(it.grams, 0)} g</td>
+              </tr>`
+            )
+            .join("");
+          return `
+            <article class="panel p-5 flex flex-col gap-3">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <h3 class="text-base font-bold m-0">${escapeHtml(r.name)}</h3>
+                  <div class="text-xs mt-0.5" style="color: var(--ink-muted);">${escapeHtml(r.box_spec || "标准果切盒")} · 总净重 <strong class="num">${fmtNum(c.total_net_grams, 0)} g</strong></div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-[11px]" style="color: var(--ink-muted);">建议零售价</div>
+                  <div class="text-xl font-bold num" style="color: var(--emerald-ink);">${fmtMoney(c.suggested_price)}</div>
+                </div>
+              </div>
+              <table class="data-table">
+                <thead><tr><th>水果名称</th><th class="text-right">标准克重 (g)</th></tr></thead>
+                <tbody>${items}</tbody>
+              </table>
+              ${r.note ? `<div class="text-xs" style="color: var(--ink-secondary);">制作备注：${escapeHtml(r.note)}</div>` : ""}
+            </article>
+          `;
+        })
+        .join("")
+    : `<div class="panel p-8 text-center text-xs" style="color: var(--ink-muted);">暂无果切标准配方</div>`;
+
+  root.innerHTML = `
+    <section class="view-enter flex flex-col gap-5">
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight m-0">果切标准制作表</h2>
+          <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
+            标准制作视图（已隐藏进价、成本与毛利率）：展示每款果切各水果净重 (g) 与建议零售价。
+          </p>
+        </div>
+        <span class="badge badge-neutral">财务字段已脱敏</span>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">${cards}</div>
+    </section>
+  `;
+}
+
 export async function renderPricingCenterView() {
   const root = document.getElementById("view-root");
   if (!root) return;
+  if (!canViewFinance()) {
+    await renderStandardRecipeView(root);
+    return;
+  }
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-5">

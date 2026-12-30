@@ -65,6 +65,11 @@ def run_auth_rbac_tests() -> None:
 
         try:
             db_mod.init_schema(test_db)
+            # Reset auth tables ONLY inside isolated temp copy so test works after live admin password change
+            with db_mod.get_db(test_db) as c:
+                c.execute("DELETE FROM user_sessions")
+                c.execute("DELETE FROM users")
+                auth_mod.ensure_default_admin(c)
             with TestClient(app) as client:
                 # 1. Startup login gate HTML & unauthenticated 401 checks
                 idx = client.get("/")
@@ -72,12 +77,12 @@ def run_auth_rbac_tests() -> None:
                 assert 'id="auth-gate"' in idx.text
                 assert 'class="app-shell hidden"' in idx.text
                 assert 'id="nav-item-admin"' in idx.text
-                assert "?v=3.1.0" in idx.text
+                assert "?v=3.2.0" in idx.text
 
                 st0 = client.get("/api/auth/status").json()
                 assert st0["authenticated"] is False
                 assert st0["show_default_admin_hint"] is True
-                assert st0["app_version"] == "3.1.0"
+                assert st0["app_version"] == "3.2.0"
 
                 health0 = client.get("/api/health").json()
                 assert health0["status"] == "ok" and "db_file" not in health0

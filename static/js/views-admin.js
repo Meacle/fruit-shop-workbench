@@ -1,19 +1,25 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, openModal, state, toast } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { closeModal, openModal, state, toast } from "/static/js/state.js?v=3.2.0";
 
-const ACTION_LABELS = {
-  init_admin: "初始化管理员",
-  login_success: "登录成功",
-  login_failed: "登录失败",
-  login_blocked: "停用拦截",
-  logout: "退出登录",
-  change_password: "修改密码",
-  create_user: "新建账号",
-  update_user: "修改权限/账号",
-  reset_password: "重置密码",
-  kick_sessions: "强制下线",
-  delete_user: "删除账号",
+const MODULE_LABELS = {
+  auth: "账号与登录",
+  oa: "门店协同 OA",
+  purchase: "食品进货台账",
+  pricing: "商品定价中心",
+  snacks: "零食管理",
+  settlement: "打烊对账",
+  inventory: "鲜度报损",
+  pnl: "月度损益",
+  settings: "门店设置",
+};
+
+let auditState = {
+  actor: "",
+  module: "",
+  start_date: "",
+  end_date: "",
+  page: 1,
 };
 
 function countModuleSummary(perms, permTree) {
@@ -107,6 +113,19 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
         </div>
       </div>
 
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="field-group">
+          <label class="field-label" for="oa-hourly-rate">兼职时薪（元/小时，用于考勤算薪）</label>
+          <input id="oa-hourly-rate" type="number" step="0.01" min="0" class="field-input num" value="${escapeHtml(isEdit ? user.hourly_rate || 0 : 0)}" />
+        </div>
+        <div class="flex flex-col justify-end gap-1.5 text-xs pb-1">
+          <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input id="oa-trusted-device" type="checkbox" ${isEdit && user.allow_trusted_device ? "checked" : ""} ${initRole === "admin" ? "disabled" : ""} />
+            <span>允许受信任设备 7 天免重登（仅普通账号）</span>
+          </label>
+        </div>
+      </div>
+
       <div class="flex flex-wrap items-center gap-4 text-xs">
         <label class="inline-flex items-center gap-2 cursor-pointer">
           <input id="oa-active" type="checkbox" ${!isEdit || user.is_active ? "checked" : ""} ${isSelf ? "disabled" : ""} />
@@ -134,10 +153,10 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
         <div class="flex flex-wrap gap-1.5">${presetBtnsHtml}</div>
 
         <div id="oa-admin-note" class="panel-amber px-3 py-2 text-xs ${initRole === "admin" ? "" : "hidden"}" style="color: var(--amber-ink);">
-          管理员账号自动拥有全部业务页面、功能操作以及「账号与权限管理」后台访问权限。
+          管理员账号自动拥有全部业务页面、成本毛利可见性、功能操作以及「账号与权限管理」后台访问权限；且始终保持严格会话策略。
         </div>
 
-        <div id="oa-perm-matrix" class="flex flex-col gap-2.5 max-h-[300px] overflow-y-auto pr-1 ${initRole === "admin" ? "opacity-50 pointer-events-none" : ""}">
+        <div id="oa-perm-matrix" class="flex flex-col gap-2.5 max-h-[280px] overflow-y-auto pr-1 ${initRole === "admin" ? "opacity-50 pointer-events-none" : ""}">
           ${matrixHtml}
         </div>
       </div>
@@ -148,19 +167,24 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
       </div>
     </form>
     `,
-    "760px"
+    "780px"
   );
 
   const roleSel = document.getElementById("oa-role");
   const labelInp = document.getElementById("oa-role-label");
   const matrixEl = document.getElementById("oa-perm-matrix");
   const adminNote = document.getElementById("oa-admin-note");
+  const trustedCb = document.getElementById("oa-trusted-device");
 
   function syncRoleUi() {
     const isAdminRole = roleSel?.value === "admin";
     adminNote?.classList.toggle("hidden", !isAdminRole);
     matrixEl?.classList.toggle("opacity-50", isAdminRole);
     matrixEl?.classList.toggle("pointer-events-none", isAdminRole);
+    if (trustedCb) {
+      trustedCb.disabled = isAdminRole;
+      if (isAdminRole) trustedCb.checked = false;
+    }
     if (isAdminRole) {
       matrixEl?.querySelectorAll(".perm-item-cb").forEach((cb) => {
         cb.checked = true;
@@ -175,18 +199,19 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
     });
   }
 
-  // Parent-child dependency: checking edit/delete/export/backup auto-checks :view; unchecking :view unchecks actions
   matrixEl?.querySelectorAll(".perm-item-cb").forEach((cb) => {
     cb.addEventListener("change", () => {
       const mod = cb.dataset.mod;
       const viewKey = `${mod}:view`;
-      if (cb.checked && cb.value !== viewKey) {
-        const viewCb = matrixEl.querySelector(`.perm-item-cb[value="${viewKey}"]`);
-        if (viewCb) viewCb.checked = true;
-      } else if (!cb.checked && cb.value === viewKey) {
-        matrixEl.querySelectorAll(`.perm-item-cb[data-mod="${mod}"]`).forEach((other) => {
-          other.checked = false;
-        });
+      const hasView = Boolean(matrixEl.querySelector(`.perm-item-cb[value="${viewKey}"]`));
+      if (hasView) {
+        if (cb.checked && cb.value !== viewKey) {
+          matrixEl.querySelector(`.perm-item-cb[value="${viewKey}"]`).checked = true;
+        } else if (!cb.checked && cb.value === viewKey) {
+          matrixEl.querySelectorAll(`.perm-item-cb[data-mod="${mod}"]`).forEach((other) => {
+            other.checked = false;
+          });
+        }
       }
     });
   });
@@ -239,6 +264,8 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
       permissions: selectedPerms,
       is_active: Boolean(document.getElementById("oa-active")?.checked),
       must_change_password: Boolean(document.getElementById("oa-must-change")?.checked),
+      hourly_rate: Math.max(0, Number(document.getElementById("oa-hourly-rate")?.value || 0)),
+      allow_trusted_device: roleVal !== "admin" && Boolean(document.getElementById("oa-trusted-device")?.checked),
       note: document.getElementById("oa-note").value.trim(),
     };
     try {
@@ -311,16 +338,24 @@ export async function renderAdminView() {
     return;
   }
 
-  const [usersData, logsData] = await Promise.all([
+  const aq = new URLSearchParams({
+    actor: auditState.actor,
+    module: auditState.module,
+    start_date: auditState.start_date,
+    end_date: auditState.end_date,
+    page: String(auditState.page),
+    page_size: "25",
+  });
+  const [usersData, auditData] = await Promise.all([
     apiRequest("/api/admin/users"),
-    apiRequest("/api/admin/audit-logs?limit=50"),
+    apiRequest(`/api/admin/business-audit-logs?${aq.toString()}`),
   ]);
 
   const users = usersData.users || [];
   const summary = usersData.summary || {};
   const permTree = usersData.permissions_tree || [];
   const rolePresets = usersData.role_presets || [];
-  const logs = logsData.logs || [];
+  const logs = auditData.logs || [];
 
   const renderRows = (keyword = "") => {
     const kw = keyword.trim().toLowerCase();
@@ -338,6 +373,7 @@ export async function renderAdminView() {
     return list
       .map((u) => {
         const isSelf = Number(u.id) === Number(state.user?.id);
+        const canFin = u.role === "admin" || (u.permissions || []).includes("view_cost_and_margin");
         const statusBadge = !u.is_active
           ? `<span class="badge badge-crimson">已停用</span>`
           : u.must_change_password
@@ -354,6 +390,9 @@ export async function renderAdminView() {
             <td>
               <div class="font-bold num">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-brand ml-1">当前</span>' : ""}</div>
               <div class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(u.display_name)}</div>
+              <div class="text-[11px] num mt-0.5" style="color: var(--ink-muted);">
+                ${u.hourly_rate > 0 ? `时薪 ${fmtMoney(u.hourly_rate)}/h · ` : ""}${canFin ? "成本毛利可见" : "财务已脱敏"}${u.allow_trusted_device ? " · 允许7天免登" : ""}
+              </div>
             </td>
             <td>${roleBadge}</td>
             <td class="text-xs" style="max-width: 240px;">
@@ -393,15 +432,16 @@ export async function renderAdminView() {
           (l) => `
           <tr>
             <td class="num text-xs whitespace-nowrap" style="color: var(--ink-muted);">${escapeHtml(l.created_at)}</td>
-            <td class="num text-xs font-semibold">${escapeHtml(l.actor_username || "system")}</td>
-            <td><span class="badge ${l.action.includes("failed") || l.action.includes("blocked") || l.action.includes("delete") ? "badge-crimson" : "badge-neutral"}">${escapeHtml(ACTION_LABELS[l.action] || l.action)}</span></td>
-            <td class="num text-xs">${escapeHtml(l.target_username || "-")}</td>
-            <td class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(l.detail || "")}</td>
+            <td class="text-xs"><span class="font-semibold">${escapeHtml(l.actor_name || l.actor_username)}</span><div class="num text-[11px]" style="color: var(--ink-muted);">${escapeHtml(l.actor_username)}</div></td>
+            <td><span class="badge badge-brand">${escapeHtml(MODULE_LABELS[l.module] || l.module)}</span></td>
+            <td><span class="badge ${String(l.action).includes("del") || String(l.action).includes("reject") || String(l.action).includes("failed") ? "badge-crimson" : "badge-neutral"} num">${escapeHtml(l.action)}</span></td>
+            <td class="text-xs font-semibold">${escapeHtml(l.target || "-")}</td>
+            <td class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(l.summary || "")}</td>
             <td class="num text-xs" style="color: var(--ink-muted);">${escapeHtml(l.client_ip || "-")}</td>
           </tr>`
         )
         .join("")
-    : `<tr><td colspan="6" class="text-center py-6 text-xs" style="color: var(--ink-muted);">暂无安全审计记录</td></tr>`;
+    : `<tr><td colspan="7" class="text-center py-6 text-xs" style="color: var(--ink-muted);">无匹配的审计日志记录</td></tr>`;
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-6">
@@ -409,7 +449,7 @@ export async function renderAdminView() {
         <div>
           <h2 class="text-2xl font-bold tracking-tight m-0">账号与权限管理</h2>
           <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
-            管理员专属 OA 权限台：支持为每个人员或门店设备创建独立账号，按页面与操作按钮细粒度授权；权限变更即时生效。
+            配置人员/设备账号、财务成本毛利可见性脱敏开关、兼职时薪、受信任设备免重登与不可删除的全量业务审计日志。
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
@@ -425,22 +465,10 @@ export async function renderAdminView() {
       </div>
 
       <div class="grid grid-cols-2 xl:grid-cols-4 gap-4">
-        <div class="panel p-4">
-          <div class="text-xs font-semibold" style="color: var(--ink-secondary);">账号总数</div>
-          <div class="text-2xl font-bold num mt-1">${summary.total_users || 0}</div>
-        </div>
-        <div class="panel p-4">
-          <div class="text-xs font-semibold" style="color: var(--emerald-ink);">正常启用</div>
-          <div class="text-2xl font-bold num mt-1" style="color: var(--emerald-ink);">${summary.active_users || 0}</div>
-        </div>
-        <div class="panel p-4">
-          <div class="text-xs font-semibold" style="color: var(--crimson-ink);">启用管理员</div>
-          <div class="text-2xl font-bold num mt-1" style="color: var(--crimson-ink);">${summary.admin_users || 0}</div>
-        </div>
-        <div class="panel p-4">
-          <div class="text-xs font-semibold" style="color: var(--brand-orange-hover);">当前在线会话</div>
-          <div class="text-2xl font-bold num mt-1" style="color: var(--brand-orange-hover);">${summary.active_sessions || 0}</div>
-        </div>
+        <div class="panel p-4"><div class="text-xs font-semibold" style="color: var(--ink-secondary);">账号总数</div><div class="text-2xl font-bold num mt-1">${summary.total_users || 0}</div></div>
+        <div class="panel p-4"><div class="text-xs font-semibold" style="color: var(--emerald-ink);">正常启用</div><div class="text-2xl font-bold num mt-1" style="color: var(--emerald-ink);">${summary.active_users || 0}</div></div>
+        <div class="panel p-4"><div class="text-xs font-semibold" style="color: var(--crimson-ink);">启用管理员</div><div class="text-2xl font-bold num mt-1" style="color: var(--crimson-ink);">${summary.admin_users || 0}</div></div>
+        <div class="panel p-4"><div class="text-xs font-semibold" style="color: var(--brand-orange-hover);">当前在线会话</div><div class="text-2xl font-bold num mt-1" style="color: var(--brand-orange-hover);">${summary.active_sessions || 0}</div></div>
       </div>
 
       <div class="panel overflow-hidden">
@@ -455,7 +483,7 @@ export async function renderAdminView() {
           <table class="data-table">
             <thead>
               <tr>
-                <th>账号 / 姓名</th>
+                <th>账号 / 姓名 / 配置</th>
                 <th>角色</th>
                 <th>授权范围</th>
                 <th>状态</th>
@@ -470,24 +498,44 @@ export async function renderAdminView() {
       </div>
 
       <div class="panel overflow-hidden">
-        <div class="px-5 py-4 border-b flex items-center justify-between gap-3" style="border-color: var(--border-subtle);">
-          <h3 class="text-sm font-bold m-0">安全与权限变更审计日志（最近 50 条）</h3>
-          <span class="text-xs num" style="color: var(--ink-muted);">记录登录、改密、建号、授权与踢线</span>
+        <div class="px-5 py-4 border-b flex flex-wrap items-end justify-between gap-3" style="border-color: var(--border-subtle);">
+          <div>
+            <h3 class="text-sm font-bold m-0">全量业务审计日志（永久留痕，不可删除）</h3>
+            <p class="text-xs m-0 mt-0.5 num" style="color: var(--ink-muted);">共 ${auditData.total || 0} 条 · 第 ${auditData.page}/${auditData.total_pages} 页</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input id="au-actor" type="text" class="field-input text-xs" style="width: 130px;" value="${escapeHtml(auditState.actor)}" placeholder="操作人" />
+            <select id="au-module" class="field-select text-xs" style="width: 130px;">
+              <option value="">全部模块</option>
+              ${Object.entries(MODULE_LABELS)
+                .map(([k, v]) => `<option value="${k}" ${auditState.module === k ? "selected" : ""}>${v}</option>`)
+                .join("")}
+            </select>
+            <input id="au-start" type="date" class="field-input num text-xs" style="width: 135px;" value="${escapeHtml(auditState.start_date)}" />
+            <input id="au-end" type="date" class="field-input num text-xs" style="width: 135px;" value="${escapeHtml(auditState.end_date)}" />
+            <button type="button" id="au-filter-btn" class="btn btn-sm btn-primary">筛选</button>
+          </div>
         </div>
         <div class="data-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 <th>时间</th>
-                <th>操作者</th>
+                <th>操作人</th>
+                <th>模块</th>
                 <th>动作</th>
-                <th>目标账号</th>
-                <th>详情</th>
-                <th>来源 IP</th>
+                <th>目标</th>
+                <th>变更摘要</th>
+                <th>IP</th>
               </tr>
             </thead>
             <tbody>${logRows}</tbody>
           </table>
+        </div>
+        <div class="px-5 py-3 border-t flex items-center justify-end gap-2" style="border-color: var(--border-subtle);">
+          <button type="button" id="au-prev-page" class="btn btn-sm btn-outline" ${auditData.page <= 1 ? "disabled" : ""}>上一页</button>
+          <span class="text-xs num" style="color: var(--ink-muted);">${auditData.page} / ${auditData.total_pages}</span>
+          <button type="button" id="au-next-page" class="btn btn-sm btn-outline" ${auditData.page >= auditData.total_pages ? "disabled" : ""}>下一页</button>
         </div>
       </div>
     </section>
@@ -536,7 +584,6 @@ export async function renderAdminView() {
   };
 
   bindRowButtons();
-
   document.getElementById("oa-refresh-btn")?.addEventListener("click", renderAdminView);
   document.getElementById("oa-create-btn")?.addEventListener("click", () => {
     openUserEditorModal({ user: null, permTree, rolePresets, onSaved: renderAdminView });
@@ -546,6 +593,26 @@ export async function renderAdminView() {
     if (tbody) {
       tbody.innerHTML = renderRows(e.target.value || "");
       bindRowButtons();
+    }
+  });
+  document.getElementById("au-filter-btn")?.addEventListener("click", () => {
+    auditState.actor = document.getElementById("au-actor")?.value.trim() || "";
+    auditState.module = document.getElementById("au-module")?.value || "";
+    auditState.start_date = document.getElementById("au-start")?.value || "";
+    auditState.end_date = document.getElementById("au-end")?.value || "";
+    auditState.page = 1;
+    renderAdminView();
+  });
+  document.getElementById("au-prev-page")?.addEventListener("click", () => {
+    if (auditState.page > 1) {
+      auditState.page -= 1;
+      renderAdminView();
+    }
+  });
+  document.getElementById("au-next-page")?.addEventListener("click", () => {
+    if (auditState.page < (auditData.total_pages || 1)) {
+      auditState.page += 1;
+      renderAdminView();
     }
   });
 }

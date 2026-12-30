@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -16,6 +17,7 @@ from app.database import now_str
 
 SESSION_COOKIE_NAME = "tata_wb_session"
 SESSION_MAX_HOURS = 12
+TRUSTED_SESSION_DAYS = 7
 PBKDF2_ITERATIONS = 260_000
 USERNAME_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
 
@@ -30,6 +32,23 @@ LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_ATTEMPTS = 15
 
 PERMISSION_TREE: list[dict[str, Any]] = [
+    {
+        "module": "privacy",
+        "label": "财务敏感字段可见性",
+        "description": "控制是否可查看进价、总成本、货值、毛利率与加价率；关闭后后端接口自动脱敏",
+        "permissions": [
+            {"key": "view_cost_and_margin", "label": "查看成本与毛利率"},
+        ],
+    },
+    {
+        "module": "oa",
+        "label": "门店协同 OA",
+        "description": "打卡考勤、周排班、开闭店 SOP、交接班、报销审批、公告回执与缺货提报",
+        "permissions": [
+            {"key": "oa:view", "label": "使用协同 OA（员工态）"},
+            {"key": "oa:manage", "label": "管理排班/SOP、发布公告、审批与同步薪资"},
+        ],
+    },
     {
         "module": "dashboard",
         "label": "综合看板",
@@ -137,15 +156,16 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "admin",
         "role": "admin",
         "label": "超级管理员",
-        "description": "拥有全部业务权限与管理员账号权限页",
+        "description": "拥有全部业务权限、成本毛利可见性与管理员管理页",
         "permissions": list(ALL_PERMISSION_KEYS),
     },
     {
         "key": "cashier",
         "role": "staff",
         "label": "店员 / 收银员",
-        "description": "看看板、行情、定价，操作零食入库、打烊对账和鲜度报损",
+        "description": "默认脱敏成本毛利；使用我的工作台、OA 协同、标准果切配方、零食扫码、打烊对账与鲜度报损",
         "permissions": [
+            "oa:view",
             "dashboard:view",
             "market:view",
             "pricing:view",
@@ -161,8 +181,9 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "buyer",
         "role": "staff",
         "label": "采购 / 库管",
-        "description": "管理行情、食品进货台账、零食入库与水果批次鲜度",
+        "description": "默认脱敏成本毛利；管理行情、进货台账明细、零食入库与水果鲜度批次",
         "permissions": [
+            "oa:view",
             "dashboard:view",
             "market:view",
             "market:edit",
@@ -181,8 +202,10 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "finance",
         "role": "staff",
         "label": "财务 / 对账",
-        "description": "查看进货台账、打烊对账与月度经营损益表",
+        "description": "默认开启成本与毛利查看权限；负责进货台账、打烊对账与月度经营损益表",
         "permissions": [
+            "view_cost_and_margin",
+            "oa:view",
             "dashboard:view",
             "purchase:view",
             "purchase:export",
@@ -197,8 +220,9 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "viewer",
         "role": "staff",
         "label": "只读访客",
-        "description": "仅查看看板、行情、定价、零食与水果批次，无修改权限",
+        "description": "默认脱敏成本毛利；仅查看我的工作台、行情、标准配方、零食与水果批次",
         "permissions": [
+            "oa:view",
             "dashboard:view",
             "market:view",
             "pricing:view",
@@ -209,11 +233,209 @@ ROLE_PRESETS: list[dict[str, Any]] = [
 ]
 
 
-def rotate_boot_id(conn: sqlite3.Connection | None = None) -> str:
+def can_view_cost_and_margin(user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    if user.get("role") == "admin":
+        return True
+    return "view_cost_and_margin" in set(user.get("permissions") or [])
+
+
+def can_manage_oa(user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    if user.get("role") == "admin":
+        return True
+    return "oa:manage" in set(user.get("permissions") or [])
+
+
+# -------------------- Field-Level Financial Masking --------------------
+
+
+def mask_fruit_cut_costing(costing: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(costing)
+    for item in out.get("items") or []:
+        item["price_per_kg"] = None
+        item["price_per_gram"] = None
+        item["item_cost"] = None
+        item["cost_share_pct"] = None
+        item["price_source"] = "hidden"
+        item["use_market_price"] = False
+    for key in (
+        "total_fruit_cost",
+        "packaging_cost",
+        "total_cost",
+        "breakeven_price",
+        "target_margin_pct",
+        "markup_pct",
+        "gross_profit",
+        "cost_per_500g",
+    ):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_fruit_cut_recipe(recipe: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(recipe)
+    out["packaging_cost"] = None
+    out["target_margin_pct"] = None
+    out["markup_pct"] = None
+    out["suggested_price"] = (out.get("costing") or {}).get("suggested_price")
+    if isinstance(out.get("costing"), dict):
+        out["costing"] = mask_fruit_cut_costing(out["costing"])
+    out["financial_masked"] = True
+    return out
+
+
+def mask_dynamic_pricing(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    for key in (
+        "unit_cost",
+        "effective_cost",
+        "packaging_cost",
+        "breakeven_price",
+        "target_margin_pct",
+        "target_markup_pct",
+        "markup_pct",
+        "gross_profit",
+        "cost_per_unit",
+    ):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_snack_product(product: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(product)
+    for key in ("cost_price", "gross_margin_pct", "markup_pct"):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_snack_batch(batch: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(batch)
+    for key in ("cost_price", "remaining_value"):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_snacks_overview(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    out["products"] = [mask_snack_product(p) for p in out.get("products") or []]
+    out["batches"] = [mask_snack_batch(b) for b in out.get("batches") or []]
+    out["expiring_batches"] = [mask_snack_batch(b) for b in out.get("expiring_batches") or []]
+    out["financial_masked"] = True
+    return out
+
+
+def mask_purchase_record(rec: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(rec)
+    for key in ("unitPrice", "freight", "amount", "unit_price"):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_purchase_ledger_response(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    out["records"] = [mask_purchase_record(r) for r in out.get("records") or []]
+    for key in ("totalFreight", "totalAmount", "filteredFreight", "filteredAmount"):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_inventory_response(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    for b in out.get("batches") or []:
+        b["unit_cost"] = None
+        b["total_cost"] = None
+        b["remaining_value"] = None
+        b["financial_masked"] = True
+    for b in out.get("expiring_clearance") or []:
+        b["unit_cost"] = None
+        b["estimated_value"] = None
+        b["financial_masked"] = True
+    for s in out.get("shrinkage_records") or []:
+        s["unit_cost"] = None
+        s["loss_amount"] = None
+        s["financial_masked"] = True
+    out["financial_masked"] = True
+    return out
+
+
+def mask_dashboard_response(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    kpis = out.get("kpis") or {}
+    for key in (
+        "month_true_revenue",
+        "month_cash_in",
+        "month_purchase_ledger_total",
+        "month_goods_cost",
+        "month_gross_profit",
+        "month_gross_margin_pct",
+        "week_shrinkage_cost",
+        "week_purchase_cost",
+        "week_shrinkage_rate_pct",
+    ):
+        if key in kpis:
+            kpis[key] = None
+    out["kpis"] = kpis
+    out["trends_14d"] = {
+        "labels": [],
+        "dates": [],
+        "true_revenue": [],
+        "goods_cost": [],
+        "gross_profit": [],
+        "cash_inflow": [],
+        "shrinkage_amount": [],
+    }
+    for b in out.get("expiring_today") or []:
+        b["unit_cost"] = None
+        b["estimated_value"] = None
+    for b in out.get("snack_expiring") or []:
+        b["cost_price"] = None
+        b["remaining_value"] = None
+    if isinstance(out.get("today_settlement"), dict):
+        ts = out["today_settlement"]
+        for key in (
+            "alipay_in",
+            "wechat_in",
+            "cash_in",
+            "miniprogram_in",
+            "total_cash_in",
+            "true_total_revenue",
+            "goods_cost",
+            "gross_profit",
+            "gross_margin_pct",
+            "day_purchase_ledger_total",
+        ):
+            if key in ts:
+                ts[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+# -------------------- Boot & Password Hashing --------------------
+
+
+def rotate_boot_id(conn: sqlite3.Connection | None = None, *, clear_trusted: bool = False) -> str:
     global SERVER_BOOT_ID
     SERVER_BOOT_ID = secrets.token_urlsafe(24)
     if conn is not None:
-        clear_all_sessions(conn)
+        if clear_trusted:
+            clear_all_sessions(conn)
+        else:
+            clear_non_trusted_sessions(conn)
     return SERVER_BOOT_ID
 
 
@@ -324,6 +546,44 @@ def clear_rate_limits() -> None:
         _LOGIN_FAILURES.clear()
 
 
+# -------------------- Persistent Business Audit Trail --------------------
+
+
+def write_business_audit(
+    conn: sqlite3.Connection,
+    *,
+    actor_user: dict[str, Any] | None = None,
+    actor_username: str = "",
+    actor_name: str = "",
+    module: str = "auth",
+    action: str = "",
+    target: str = "",
+    summary: str = "",
+    client_ip: str = "",
+) -> None:
+    uid = int(actor_user["id"]) if actor_user and actor_user.get("id") else None
+    uname = str((actor_user or {}).get("username") or actor_username or "system")[:64]
+    dname = str((actor_user or {}).get("display_name") or actor_name or uname)[:64]
+    conn.execute(
+        """
+        INSERT INTO audit_logs (
+            actor_user_id, actor_username, actor_name, module, action, target, summary, client_ip, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            uid,
+            uname,
+            dname,
+            str(module or "auth")[:32],
+            str(action or "")[:64],
+            str(target or "")[:120],
+            str(summary or "")[:500],
+            str(client_ip or "")[:64],
+            now_str(),
+        ),
+    )
+
+
 def write_audit_log(
     conn: sqlite3.Connection,
     *,
@@ -347,6 +607,79 @@ def write_audit_log(
             now_str(),
         ),
     )
+    write_business_audit(
+        conn,
+        actor_username=actor_username,
+        actor_name=actor_username,
+        module="auth",
+        action=action,
+        target=target_username,
+        summary=detail,
+        client_ip=client_ip,
+    )
+
+
+def list_audit_logs(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(int(limit or 50), 200))
+    rows = conn.execute(
+        "SELECT * FROM auth_audit_logs ORDER BY id DESC LIMIT ?",
+        (safe_limit,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def query_audit_logs(
+    conn: sqlite3.Connection,
+    *,
+    actor: str = "",
+    module: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    page: int = 1,
+    page_size: int = 25,
+) -> dict[str, Any]:
+    safe_page = max(1, int(page or 1))
+    safe_size = max(1, min(int(page_size or 25), 100))
+
+    clauses = ["1=1"]
+    params: list[Any] = []
+    if actor.strip():
+        kw = f"%{actor.strip()}%"
+        clauses.append("(actor_username LIKE ? OR actor_name LIKE ?)")
+        params.extend([kw, kw])
+    if module.strip():
+        clauses.append("module = ?")
+        params.append(module.strip())
+    if start_date.strip():
+        clauses.append("SUBSTR(created_at, 1, 10) >= ?")
+        params.append(start_date.strip())
+    if end_date.strip():
+        clauses.append("SUBSTR(created_at, 1, 10) <= ?")
+        params.append(end_date.strip())
+
+    where_sql = " AND ".join(clauses)
+    total = int(conn.execute(f"SELECT COUNT(*) FROM audit_logs WHERE {where_sql}", params).fetchone()[0])
+    offset = (safe_page - 1) * safe_size
+    rows = conn.execute(
+        f"SELECT * FROM audit_logs WHERE {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+        [*params, safe_size, offset],
+    ).fetchall()
+    modules = [r[0] for r in conn.execute("SELECT DISTINCT module FROM audit_logs ORDER BY module ASC").fetchall()]
+    actors = [
+        r[0] for r in conn.execute("SELECT DISTINCT actor_username FROM audit_logs ORDER BY actor_username ASC").fetchall()
+    ]
+    return {
+        "total": total,
+        "page": safe_page,
+        "page_size": safe_size,
+        "total_pages": max(1, (total + safe_size - 1) // safe_size),
+        "logs": [dict(r) for r in rows],
+        "available_modules": modules,
+        "available_actors": actors,
+    }
+
+
+# -------------------- Default Admin & User Serialization --------------------
 
 
 def ensure_default_admin(conn: sqlite3.Connection) -> bool:
@@ -359,9 +692,9 @@ def ensure_default_admin(conn: sqlite3.Connection) -> bool:
         """
         INSERT INTO users (
             username, display_name, password_hash, role, role_label,
-            permissions_json, is_active, must_change_password, note,
-            last_login_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'admin', '超级管理员', ?, 1, 1, '系统初始化默认管理员', '', ?, ?)
+            permissions_json, is_active, must_change_password, hourly_rate, allow_trusted_device,
+            note, last_login_at, created_at, updated_at
+        ) VALUES (?, ?, ?, 'admin', '超级管理员', ?, 1, 1, 0.0, 0, '系统初始化默认管理员', '', ?, ?)
         """,
         (
             DEFAULT_ADMIN_USERNAME,
@@ -396,6 +729,7 @@ def has_default_admin_pending_change(conn: sqlite3.Connection) -> bool:
 
 def serialize_user(row: sqlite3.Row, active_sessions: int = 0) -> dict[str, Any]:
     role = str(row["role"] or "staff")
+    keys = row.keys()
     try:
         raw_perms = json.loads(row["permissions_json"] or "[]")
         if not isinstance(raw_perms, list):
@@ -403,6 +737,12 @@ def serialize_user(row: sqlite3.Row, active_sessions: int = 0) -> dict[str, Any]
     except (json.JSONDecodeError, TypeError):
         raw_perms = []
     perms = normalize_permissions(raw_perms, role=role)
+    hourly_rate = round(float(row["hourly_rate"] or 0.0), 2) if "hourly_rate" in keys else 0.0
+    allow_trusted = (
+        bool(row["allow_trusted_device"]) and role != "admin"
+        if "allow_trusted_device" in keys
+        else False
+    )
     return {
         "id": int(row["id"]),
         "username": row["username"],
@@ -412,6 +752,8 @@ def serialize_user(row: sqlite3.Row, active_sessions: int = 0) -> dict[str, Any]
         "permissions": perms,
         "is_active": bool(row["is_active"]),
         "must_change_password": bool(row["must_change_password"]),
+        "hourly_rate": hourly_rate,
+        "allow_trusted_device": allow_trusted,
         "note": row["note"] or "",
         "last_login_at": row["last_login_at"] or "",
         "created_at": row["created_at"] or "",
@@ -420,8 +762,24 @@ def serialize_user(row: sqlite3.Row, active_sessions: int = 0) -> dict[str, Any]
     }
 
 
+# -------------------- Session Management --------------------
+
+
 def clear_all_sessions(conn: sqlite3.Connection) -> None:
     conn.execute("DELETE FROM user_sessions")
+
+
+def clear_non_trusted_sessions(conn: sqlite3.Connection) -> None:
+    ts = now_str()
+    conn.execute(
+        """
+        DELETE FROM user_sessions
+        WHERE is_trusted_device = 0
+           OR expires_at <= ?
+           OR user_id IN (SELECT id FROM users WHERE role = 'admin' OR allow_trusted_device = 0 OR is_active = 0)
+        """,
+        (ts,),
+    )
 
 
 def create_session(
@@ -430,21 +788,36 @@ def create_session(
     *,
     user_agent: str = "",
     client_ip: str = "",
-) -> str:
+    trusted_device: bool = False,
+) -> tuple[str, bool]:
     raw_token = secrets.token_urlsafe(32)
     token_hash = _hash_token(raw_token)
     now_dt = datetime.now()
     ts = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-    expires_at = (now_dt + timedelta(hours=SESSION_MAX_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
+    if trusted_device:
+        expires_at = (now_dt + timedelta(days=TRUSTED_SESSION_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        expires_at = (now_dt + timedelta(hours=SESSION_MAX_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     conn.execute(
         """
         INSERT INTO user_sessions (
-            token_hash, user_id, boot_id, user_agent, client_ip, created_at, last_seen_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            token_hash, user_id, boot_id, user_agent, client_ip, is_trusted_device,
+            created_at, last_seen_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (token_hash, int(user_id), SERVER_BOOT_ID, str(user_agent or "")[:240], str(client_ip or "")[:64], ts, ts, expires_at),
+        (
+            token_hash,
+            int(user_id),
+            SERVER_BOOT_ID,
+            str(user_agent or "")[:240],
+            str(client_ip or "")[:64],
+            1 if trusted_device else 0,
+            ts,
+            ts,
+            expires_at,
+        ),
     )
-    return raw_token
+    return raw_token, bool(trusted_device)
 
 
 def get_user_by_session_token(conn: sqlite3.Connection, raw_token: str | None) -> dict[str, Any] | None:
@@ -454,9 +827,10 @@ def get_user_by_session_token(conn: sqlite3.Connection, raw_token: str | None) -
     row = conn.execute(
         """
         SELECT
-            s.token_hash, s.boot_id, s.expires_at,
+            s.token_hash, s.boot_id, s.expires_at, s.is_trusted_device,
             u.id, u.username, u.display_name, u.role, u.role_label,
             u.permissions_json, u.is_active, u.must_change_password,
+            u.hourly_rate, u.allow_trusted_device,
             u.note, u.last_login_at, u.created_at, u.updated_at
         FROM user_sessions s
         JOIN users u ON u.id = s.user_id
@@ -467,9 +841,18 @@ def get_user_by_session_token(conn: sqlite3.Connection, raw_token: str | None) -
     if not row:
         return None
     exp_dt = _parse_iso_dt(str(row["expires_at"] or ""))
-    if row["boot_id"] != SERVER_BOOT_ID or not exp_dt or exp_dt <= datetime.now() or not row["is_active"]:
+    is_trusted = bool(row["is_trusted_device"])
+    if not exp_dt or exp_dt <= datetime.now() or not row["is_active"]:
         conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
         return None
+    if is_trusted:
+        if row["role"] == "admin" or not row["allow_trusted_device"]:
+            conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
+            return None
+    else:
+        if row["boot_id"] != SERVER_BOOT_ID:
+            conn.execute("DELETE FROM user_sessions WHERE token_hash = ?", (token_hash,))
+            return None
     conn.execute("UPDATE user_sessions SET last_seen_at = ? WHERE token_hash = ?", (now_str(), token_hash))
     return serialize_user(row)
 
@@ -503,7 +886,8 @@ def authenticate_user(
     *,
     client_ip: str = "",
     user_agent: str = "",
-) -> tuple[dict[str, Any], str]:
+    trusted_device: bool = False,
+) -> tuple[dict[str, Any], str, bool]:
     username = str(username_raw or "").strip().lower()
     if not username or not password_raw:
         raise ValueError("请输入账号和密码")
@@ -537,17 +921,26 @@ def authenticate_user(
     _clear_login_failures(client_ip, username)
     ts = now_str()
     conn.execute("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?", (ts, ts, int(row["id"])))
-    token = create_session(conn, int(row["id"]), user_agent=user_agent, client_ip=client_ip)
+
+    can_trust = bool(trusted_device) and row["role"] != "admin" and bool(row["allow_trusted_device"]) and not bool(row["must_change_password"])
+    token, effective_trusted = create_session(
+        conn,
+        int(row["id"]),
+        user_agent=user_agent,
+        client_ip=client_ip,
+        trusted_device=can_trust,
+    )
     refreshed = conn.execute("SELECT * FROM users WHERE id = ?", (int(row["id"]),)).fetchone()
+    detail = "登录成功（受信任设备 7 天免重登）" if effective_trusted else ("登录成功（待修改初始密码）" if refreshed["must_change_password"] else "登录成功")
     write_audit_log(
         conn,
         actor_username=username,
         action="login_success",
         target_username=username,
-        detail="登录成功（待修改初始密码）" if refreshed["must_change_password"] else "登录成功",
+        detail=detail,
         client_ip=client_ip,
     )
-    return serialize_user(refreshed, active_sessions=1), token
+    return serialize_user(refreshed, active_sessions=1), token, effective_trusted
 
 
 def change_own_password(
@@ -589,6 +982,9 @@ def change_own_password(
     return serialize_user(updated, active_sessions=1 if keep_raw_token else 0)
 
 
+# -------------------- OA User Management --------------------
+
+
 def _count_active_admins(conn: sqlite3.Connection) -> int:
     return int(
         conn.execute(
@@ -603,10 +999,10 @@ def list_users(conn: sqlite3.Connection) -> dict[str, Any]:
         """
         SELECT user_id, COUNT(*) AS cnt
         FROM user_sessions
-        WHERE boot_id = ? AND expires_at > ?
+        WHERE expires_at > ? AND (is_trusted_device = 1 OR boot_id = ?)
         GROUP BY user_id
         """,
-        (SERVER_BOOT_ID, now_t),
+        (now_t, SERVER_BOOT_ID),
     ).fetchall()
     sess_map = {int(r["user_id"]): int(r["cnt"]) for r in sess_rows}
 
@@ -634,6 +1030,8 @@ def create_user(
     permissions: list[str] | None = None,
     is_active: bool = True,
     must_change_password: bool = False,
+    hourly_rate: float = 0.0,
+    allow_trusted_device: bool = False,
     note: str = "",
     actor_username: str = "admin",
     client_ip: str = "",
@@ -646,6 +1044,8 @@ def create_user(
     clean_role = "admin" if str(role or "staff").strip() == "admin" else "staff"
     clean_label = str(role_label or "").strip() or ("超级管理员" if clean_role == "admin" else "自定义账号")
     norm_perms = normalize_permissions(permissions, role=clean_role)
+    safe_rate = round(max(0.0, float(hourly_rate or 0.0)), 2)
+    safe_trusted = bool(allow_trusted_device) and clean_role != "admin"
     dup = conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone()
     if dup:
         raise ValueError(f"账号 {username} 已存在，请换一个登录名")
@@ -654,9 +1054,9 @@ def create_user(
         """
         INSERT INTO users (
             username, display_name, password_hash, role, role_label,
-            permissions_json, is_active, must_change_password, note,
-            last_login_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+            permissions_json, is_active, must_change_password, hourly_rate, allow_trusted_device,
+            note, last_login_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
         """,
         (
             username,
@@ -667,6 +1067,8 @@ def create_user(
             json.dumps(norm_perms, ensure_ascii=False),
             1 if is_active else 0,
             1 if must_change_password else 0,
+            safe_rate,
+            1 if safe_trusted else 0,
             str(note or "").strip()[:200],
             ts,
             ts,
@@ -678,7 +1080,7 @@ def create_user(
         actor_username=actor_username,
         action="create_user",
         target_username=username,
-        detail=f"新建账号：{clean_name}（{clean_label}，权限 {len(norm_perms)} 项）",
+        detail=f"新建账号：{clean_name}（{clean_label}，权限 {len(norm_perms)} 项，时薪 ¥{safe_rate:.2f}）",
         client_ip=client_ip,
     )
     row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
@@ -695,6 +1097,8 @@ def update_user(
     permissions: list[str] | None = None,
     is_active: bool | None = None,
     must_change_password: bool | None = None,
+    hourly_rate: float | None = None,
+    allow_trusted_device: bool | None = None,
     note: str | None = None,
     actor_user_id: int,
     actor_username: str,
@@ -740,6 +1144,9 @@ def update_user(
         new_perms = normalize_permissions(old_perms, role=new_role)
 
     new_must_change = bool(must_change_password) if must_change_password is not None else bool(row["must_change_password"])
+    new_rate = round(max(0.0, float(hourly_rate)), 2) if hourly_rate is not None else round(float(row["hourly_rate"] or 0.0), 2)
+    old_trusted = bool(row["allow_trusted_device"])
+    new_trusted = (bool(allow_trusted_device) if allow_trusted_device is not None else old_trusted) and new_role != "admin"
     new_note = str(note).strip()[:200] if note is not None else (row["note"] or "")
     ts = now_str()
 
@@ -747,7 +1154,8 @@ def update_user(
         """
         UPDATE users
         SET display_name = ?, role = ?, role_label = ?, permissions_json = ?,
-            is_active = ?, must_change_password = ?, note = ?, updated_at = ?
+            is_active = ?, must_change_password = ?, hourly_rate = ?, allow_trusted_device = ?,
+            note = ?, updated_at = ?
         WHERE id = ?
         """,
         (
@@ -757,6 +1165,8 @@ def update_user(
             json.dumps(new_perms, ensure_ascii=False),
             1 if new_active else 0,
             1 if new_must_change else 0,
+            new_rate,
+            1 if new_trusted else 0,
             new_note,
             ts,
             int(user_id),
@@ -766,8 +1176,17 @@ def update_user(
     kicked = 0
     if not new_active:
         kicked = revoke_user_sessions(conn, int(user_id))
+    elif old_trusted and not new_trusted:
+        cur = conn.execute(
+            "DELETE FROM user_sessions WHERE user_id = ? AND is_trusted_device = 1",
+            (int(user_id),),
+        )
+        kicked = int(cur.rowcount or 0)
 
-    detail = f"更新账号：{new_name}（{new_label}，{'启用' if new_active else '停用'}，权限 {len(new_perms)} 项）"
+    detail = (
+        f"更新账号：{new_name}（{new_label}，{'启用' if new_active else '停用'}，"
+        f"权限 {len(new_perms)} 项，时薪 ¥{new_rate:.2f}，7天免登{'开' if new_trusted else '关'}）"
+    )
     if kicked:
         detail += f"，已下线 {kicked} 个会话"
     write_audit_log(
@@ -781,8 +1200,8 @@ def update_user(
     updated = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
     sess_cnt = int(
         conn.execute(
-            "SELECT COUNT(*) FROM user_sessions WHERE user_id = ? AND boot_id = ? AND expires_at > ?",
-            (int(user_id), SERVER_BOOT_ID, ts),
+            "SELECT COUNT(*) FROM user_sessions WHERE user_id = ? AND expires_at > ? AND (is_trusted_device = 1 OR boot_id = ?)",
+            (int(user_id), ts, SERVER_BOOT_ID),
         ).fetchone()[0]
     )
     return serialize_user(updated, active_sessions=sess_cnt)
@@ -854,13 +1273,7 @@ def delete_user(
     return {"ok": True, "deleted_username": row["username"]}
 
 
-def list_audit_logs(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, Any]]:
-    safe_limit = max(1, min(int(limit or 50), 200))
-    rows = conn.execute(
-        "SELECT * FROM auth_audit_logs ORDER BY id DESC LIMIT ?",
-        (safe_limit,),
-    ).fetchall()
-    return [dict(r) for r in rows]
+# -------------------- Centralized Route RBAC Map --------------------
 
 
 def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...] | None:
@@ -896,7 +1309,59 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
     if p == "/api/auth/bootstrap" and m == "GET":
         return "AUTH_ANY"
 
-    # Dashboard
+    # Store Collaborative OA (v3.2.0)
+    if p == "/api/oa/my-workspace" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/attendance" and m == "GET":
+        return "AUTH_ANY"
+    if p in ("/api/oa/attendance/clock-in", "/api/oa/attendance/clock-out") and m == "POST":
+        return "AUTH_ANY"
+    if p == "/api/oa/attendance/sync-pnl" and m == "POST":
+        return ("oa:manage",)
+    if re.match(r"^/api/oa/attendance/\d+$", p) and m == "PUT":
+        return ("oa:manage",)
+
+    if p == "/api/oa/shifts" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/shifts" and m == "PUT":
+        return ("oa:manage",)
+    if p == "/api/oa/shifts/copy-prev-week" and m == "POST":
+        return ("oa:manage",)
+
+    if p == "/api/oa/sop" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/sop/toggle" and m == "POST":
+        return "AUTH_ANY"
+    if p == "/api/oa/sop/templates" and m == "POST":
+        return ("oa:manage",)
+    if re.match(r"^/api/oa/sop/templates/\d+$", p) and m == "DELETE":
+        return ("oa:manage",)
+
+    if p == "/api/oa/handovers" and m in ("GET", "POST"):
+        return "AUTH_ANY"
+    if re.match(r"^/api/oa/handovers/\d+/handle$", p) and m == "POST":
+        return "AUTH_ANY"
+
+    if p == "/api/oa/approvals" and m in ("GET", "POST"):
+        return "AUTH_ANY"
+    if re.match(r"^/api/oa/approvals/\d+/review$", p) and m == "POST":
+        return ("oa:manage",)
+
+    if p == "/api/oa/announcements" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/announcements" and m == "POST":
+        return ("oa:manage",)
+    if re.match(r"^/api/oa/announcements/\d+/ack$", p) and m == "POST":
+        return "AUTH_ANY"
+    if re.match(r"^/api/oa/announcements/\d+$", p) and m == "DELETE":
+        return ("oa:manage",)
+
+    if p == "/api/oa/restock" and m in ("GET", "POST"):
+        return "AUTH_ANY"
+    if re.match(r"^/api/oa/restock/\d+/purchase$", p) and m == "POST":
+        return ("oa:manage", "purchase:edit")
+
+    # Dashboard (ordinary staff receive masked personal workspace payload via frontend/API)
     if p == "/api/dashboard" and m == "GET":
         return ("dashboard:view",)
 

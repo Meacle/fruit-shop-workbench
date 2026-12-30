@@ -23,21 +23,65 @@ from app.auth import (
     PERMISSION_TREE,
     ROLE_PRESETS,
     SESSION_COOKIE_NAME,
+    TRUSTED_SESSION_DAYS,
     authenticate_user,
+    can_view_cost_and_margin,
     change_own_password,
-    clear_all_sessions,
+    clear_non_trusted_sessions,
     create_user,
     delete_user,
     get_user_by_session_token,
     has_default_admin_pending_change,
     list_audit_logs,
     list_users,
+    mask_dashboard_response,
+    mask_dynamic_pricing,
+    mask_fruit_cut_costing,
+    mask_fruit_cut_recipe,
+    mask_inventory_response,
+    mask_purchase_ledger_response,
+    mask_purchase_record,
+    mask_snack_batch,
+    mask_snack_product,
+    mask_snacks_overview,
+    query_audit_logs,
     reset_user_password,
     resolve_required_permission,
     revoke_session_token,
     revoke_user_sessions,
     update_user,
     write_audit_log,
+    write_business_audit,
+)
+from app.oa import (
+    ack_announcement,
+    adjust_attendance_record,
+    clock_in,
+    clock_out,
+    copy_previous_week_shifts,
+    create_announcement,
+    create_approval,
+    create_handover,
+    create_restock_request,
+    create_sop_template,
+    delete_announcement,
+    delete_sop_template,
+    get_attendance_overview,
+    get_my_workspace,
+    get_oa_badge_counts,
+    get_sop_checklist,
+    get_weekly_shifts,
+    handle_handover,
+    list_announcements,
+    list_approvals,
+    list_handovers,
+    list_restock_requests,
+    mark_restock_purchased,
+    review_approval,
+    save_oa_photo,
+    save_shift_assignment,
+    sync_payroll_to_pnl,
+    toggle_sop_item,
 )
 
 from app.database import (
@@ -110,7 +154,7 @@ async def lifespan(_: FastAPI):
     init_schema()
     seed_if_empty()
     with get_db() as conn:
-        clear_all_sessions(conn)
+        clear_non_trusted_sessions(conn)
     open_url = os.environ.get("OPEN_BROWSER", "").strip()
     if open_url:
         threading.Timer(0.8, lambda: webbrowser.open(open_url)).start()
@@ -389,10 +433,38 @@ def health_check(request: Request) -> dict[str, Any]:
 # -------------------- Module 1: Comprehensive Dashboard --------------------
 
 
+def _req_user(request: Request) -> dict[str, Any]:
+    return getattr(request.state, "user", {}) or {}
+
+
+def _is_fin_visible(request: Request) -> bool:
+    return can_view_cost_and_margin(getattr(request.state, "user", None))
+
+
+def _audit(
+    conn: sqlite3.Connection,
+    request: Request,
+    module: str,
+    action: str,
+    target: str = "",
+    summary: str = "",
+) -> None:
+    write_business_audit(
+        conn,
+        actor_user=getattr(request.state, "user", None),
+        module=module,
+        action=action,
+        target=target,
+        summary=summary,
+        client_ip=_client_ip(request),
+    )
+
+
 @app.get("/api/dashboard")
-def api_dashboard() -> dict[str, Any]:
+def api_dashboard(request: Request) -> dict[str, Any]:
     with get_db() as conn:
-        return get_dashboard_summary(conn)
+        data = get_dashboard_summary(conn)
+    return data if _is_fin_visible(request) else mask_dashboard_response(data)
 
 
 # -------------------- Module 2: Lingjiatang Market Tracker (Preserved) --------------------
@@ -567,17 +639,22 @@ def api_market_favorite(req: MarketFavoriteReq) -> dict[str, Any]:
 
 
 @app.get("/api/fruit-cut/recipes")
-def api_list_fruit_cut_recipes() -> dict[str, Any]:
+def api_list_fruit_cut_recipes(request: Request) -> dict[str, Any]:
     with get_db() as conn:
         recipes = list_fruit_cut_recipes(conn)
-        return {"count": len(recipes), "recipes": recipes}
+    if not _is_fin_visible(request):
+        recipes = [mask_fruit_cut_recipe(r) for r in recipes]
+        return {"count": len(recipes), "recipes": recipes, "financial_masked": True}
+    return {"count": len(recipes), "recipes": recipes, "financial_masked": False}
 
 
 @app.get("/api/fruit-cut/purchase-prices")
-def api_fruit_cut_purchase_prices() -> dict[str, Any]:
+def api_fruit_cut_purchase_prices(request: Request) -> dict[str, Any]:
+    if not _is_fin_visible(request):
+        return {"count": 0, "items": [], "financial_masked": True}
     with get_db() as conn:
         items = get_latest_purchase_price_map(conn)
-        return {"count": len(items), "items": items}
+        return {"count": len(items), "items": items, "financial_masked": False}
 
 
 @app.get("/api/fruit-cut/loss-presets")
@@ -593,7 +670,7 @@ def api_list_loss_presets() -> dict[str, Any]:
 
 
 @app.post("/api/fruit-cut/loss-presets")
-def api_save_loss_preset(req: LossPresetSaveReq) -> dict[str, Any]:
+def api_save_loss_preset(req: LossPresetSaveReq, request: Request) -> dict[str, Any]:
     name = req.fruit_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="水果名称不能为空")
@@ -612,15 +689,16 @@ def api_save_loss_preset(req: LossPresetSaveReq) -> dict[str, Any]:
             """,
             (name, round(req.loss_pct, 1), src, round(req.raw_grams, 1), round(req.net_grams, 1), now_str()),
         )
+        _audit(conn, request, "pricing", "loss_preset_save", name, f"保存去皮损耗 {round(req.loss_pct, 1)}%（{src}）")
         row = dict(conn.execute("SELECT * FROM fruit_loss_presets WHERE fruit_name = ?", (name,)).fetchone())
         return {"ok": True, "preset": row}
 
 
 @app.post("/api/fruit-cut/calculate")
-def api_calculate_fruit_cut_bom(req: BomCalcReq) -> dict[str, Any]:
+def api_calculate_fruit_cut_bom(req: BomCalcReq, request: Request) -> dict[str, Any]:
     with get_db() as conn:
         try:
-            return calculate_fruit_cut_bom(
+            res = calculate_fruit_cut_bom(
                 conn,
                 items=[i.model_dump() for i in req.items],
                 packaging_cost=0.0,
@@ -629,12 +707,13 @@ def api_calculate_fruit_cut_bom(req: BomCalcReq) -> dict[str, Any]:
                 target_markup_pct=req.target_markup_pct,
                 custom_price=req.custom_price,
             )
+            return res if _is_fin_visible(request) else mask_fruit_cut_costing(res)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/fruit-cut/recipes")
-def api_create_fruit_cut_recipe(req: BomRecipeSaveReq) -> dict[str, Any]:
+def api_create_fruit_cut_recipe(req: BomRecipeSaveReq, request: Request) -> dict[str, Any]:
     r_name = req.name.strip()
     if not r_name:
         raise HTTPException(status_code=400, detail="果切配方名称不能为空")
@@ -695,12 +774,14 @@ def api_create_fruit_cut_recipe(req: BomRecipeSaveReq) -> dict[str, Any]:
                     round(item.process_loss_pct, 1),
                 ),
             )
+        _audit(conn, request, "pricing", "recipe_create", r_name, f"新增果切配方（{len(req.items)} 种原料）")
         recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
-        return recipes[0]
+        out = recipes[0]
+        return out if _is_fin_visible(request) else mask_fruit_cut_recipe(out)
 
 
 @app.put("/api/fruit-cut/recipes/{recipe_id}")
-def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq) -> dict[str, Any]:
+def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq, request: Request) -> dict[str, Any]:
     r_name = req.name.strip()
     if not r_name:
         raise HTTPException(status_code=400, detail="果切配方名称不能为空")
@@ -764,16 +845,20 @@ def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq) -> dict[s
                     round(item.process_loss_pct, 1),
                 ),
             )
+        _audit(conn, request, "pricing", "recipe_update", r_name, f"修改果切配方 #{recipe_id}（{len(req.items)} 种原料）")
         recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
-        return recipes[0]
+        out = recipes[0]
+        return out if _is_fin_visible(request) else mask_fruit_cut_recipe(out)
 
 
 @app.delete("/api/fruit-cut/recipes/{recipe_id}")
-def api_delete_fruit_cut_recipe(recipe_id: int) -> dict[str, Any]:
+def api_delete_fruit_cut_recipe(recipe_id: int, request: Request) -> dict[str, Any]:
     with get_db() as conn:
+        row = conn.execute("SELECT name FROM fruit_cut_recipes WHERE id = ?", (recipe_id,)).fetchone()
         cur = conn.execute("DELETE FROM fruit_cut_recipes WHERE id = ?", (recipe_id,))
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="未找到指定果切配方")
+        _audit(conn, request, "pricing", "recipe_delete", row["name"] if row else f"#{recipe_id}", f"删除果切配方 #{recipe_id}")
         return {"ok": True, "deleted_id": recipe_id}
 
 
@@ -1012,12 +1097,12 @@ def api_settlement_preview(
 
 
 @app.post("/api/settlements")
-def api_save_settlement(req: SettlementSaveReq) -> dict[str, Any]:
+def api_save_settlement(req: SettlementSaveReq, request: Request) -> dict[str, Any]:
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", req.settle_date.strip()):
         raise HTTPException(status_code=400, detail="对账日期格式须为 YYYY-MM-DD")
     with get_db() as conn:
         try:
-            return save_daily_settlement(
+            saved = save_daily_settlement(
                 conn,
                 settle_date=req.settle_date.strip(),
                 alipay_in=req.alipay_in,
@@ -1031,6 +1116,15 @@ def api_save_settlement(req: SettlementSaveReq) -> dict[str, Any]:
                 operator=req.operator,
                 note=req.note,
             )
+            _audit(
+                conn,
+                request,
+                "settlement",
+                "settlement_save",
+                req.settle_date.strip(),
+                f"提交打烊对账：营收 ¥{saved.get('true_total_revenue', saved.get('total_cash_in', 0)):.2f} / 成本 ¥{saved.get('goods_cost', 0):.2f}",
+            )
+            return saved
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1062,7 +1156,7 @@ def api_list_product_costs() -> dict[str, Any]:
 
 
 @app.post("/api/settlements/product-costs")
-def api_save_product_cost(req: ProductCostSaveReq) -> dict[str, Any]:
+def api_save_product_cost(req: ProductCostSaveReq, request: Request) -> dict[str, Any]:
     p_name = req.product_name.strip()
     if not p_name:
         raise HTTPException(status_code=400, detail="商品名称不能为空")
@@ -1079,6 +1173,7 @@ def api_save_product_cost(req: ProductCostSaveReq) -> dict[str, Any]:
             """,
             (p_name, req.category.strip(), round(req.unit_cost, 2), now_str()),
         )
+        _audit(conn, request, "settlement", "product_cost_save", p_name, f"记忆商品单件成本 ¥{round(req.unit_cost, 2):.2f}")
         row = dict(conn.execute("SELECT * FROM product_cost_map WHERE product_name = ?", (p_name,)).fetchone())
         return {"ok": True, "item": row}
 
@@ -1100,9 +1195,9 @@ def api_list_settlements(limit: int = Query(default=30, ge=1, le=365)) -> dict[s
 
 
 @app.post("/api/pricing/calculate")
-def api_pricing_calc(req: PricingCalcReq) -> dict[str, Any]:
+def api_pricing_calc(req: PricingCalcReq, request: Request) -> dict[str, Any]:
     try:
-        return calculate_dynamic_pricing(
+        res = calculate_dynamic_pricing(
             mode=req.mode,
             unit_cost=req.unit_cost,
             loss_rate_pct=req.loss_rate_pct,
@@ -1112,12 +1207,13 @@ def api_pricing_calc(req: PricingCalcReq) -> dict[str, Any]:
             target_markup_pct=req.target_markup_pct,
             custom_price=req.custom_price,
         )
+        return res if _is_fin_visible(request) else mask_dynamic_pricing(res)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/inventory/batches")
-def api_list_batches(status: str = "ACTIVE", category: str = "") -> dict[str, Any]:
+def api_list_batches(request: Request, status: str = "ACTIVE", category: str = "") -> dict[str, Any]:
     today = date.today()
     with get_db() as conn:
         sql = "SELECT * FROM inventory_batches WHERE 1=1"
@@ -1145,15 +1241,17 @@ def api_list_batches(status: str = "ACTIVE", category: str = "") -> dict[str, An
                 "SELECT * FROM shrinkage_records ORDER BY loss_date DESC, id DESC LIMIT 60"
             ).fetchall()
         ]
-        return {
+        payload = {
             "batches": batches,
             "expiring_clearance": expiring,
             "shrinkage_records": shrinkage,
+            "financial_masked": False,
         }
+        return payload if _is_fin_visible(request) else mask_inventory_response(payload)
 
 
 @app.post("/api/inventory/batches")
-def api_create_batch(req: BatchCreateReq) -> dict[str, Any]:
+def api_create_batch(req: BatchCreateReq, request: Request) -> dict[str, Any]:
     name = req.item_name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="进货品名不能为空")
@@ -1191,12 +1289,17 @@ def api_create_batch(req: BatchCreateReq) -> dict[str, Any]:
                 now_str(),
             ),
         )
+        _audit(conn, request, "inventory", "batch_create", name, f"批次入库 {qty}{req.unit.strip() or '斤'}（保质期 {req.shelf_life_days} 天）")
         row = dict(conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (cur.lastrowid,)).fetchone())
+        if not _is_fin_visible(request):
+            row["unit_cost"] = None
+            row["total_cost"] = None
+            row["financial_masked"] = True
         return row
 
 
 @app.post("/api/inventory/batches/{batch_id}/clear")
-def api_clear_batch(batch_id: int, req: BatchConsumeReq) -> dict[str, Any]:
+def api_clear_batch(batch_id: int, req: BatchConsumeReq, request: Request) -> dict[str, Any]:
     with get_db() as conn:
         batch = conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone()
         if not batch:
@@ -1215,11 +1318,17 @@ def api_clear_batch(batch_id: int, req: BatchConsumeReq) -> dict[str, Any]:
             "UPDATE inventory_batches SET remaining_qty = ?, status = ? WHERE id = ?",
             (new_rem, new_status, batch_id),
         )
-        return dict(conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone())
+        _audit(conn, request, "inventory", "batch_clear", batch["item_name"], f"批次核减/出清，剩余 {new_rem}（{new_status}）")
+        out = dict(conn.execute("SELECT * FROM inventory_batches WHERE id = ?", (batch_id,)).fetchone())
+        if not _is_fin_visible(request):
+            out["unit_cost"] = None
+            out["total_cost"] = None
+            out["financial_masked"] = True
+        return out
 
 
 @app.post("/api/inventory/shrinkage")
-def api_record_shrinkage(req: ShrinkageCreateReq) -> dict[str, Any]:
+def api_record_shrinkage(req: ShrinkageCreateReq, request: Request) -> dict[str, Any]:
     loss_date = (req.loss_date or date.today().isoformat()).strip()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", loss_date):
         raise HTTPException(status_code=400, detail="报损日期格式须为 YYYY-MM-DD")
@@ -1253,7 +1362,12 @@ def api_record_shrinkage(req: ShrinkageCreateReq) -> dict[str, Any]:
             """,
             (req.batch_id, batch["item_name"], loss_qty, unit_cost, loss_amount, loss_date, req.reason.strip(), now_str()),
         )
+        _audit(conn, request, "inventory", "shrinkage_create", batch["item_name"], f"报损 {loss_qty}{batch['unit']}（{req.reason.strip() or '烂果挑拣'}）")
         record = dict(conn.execute("SELECT * FROM shrinkage_records WHERE id = ?", (cur.lastrowid,)).fetchone())
+        if not _is_fin_visible(request):
+            record["unit_cost"] = None
+            record["loss_amount"] = None
+            record["financial_masked"] = True
         return {
             "record": record,
             "batch_remaining_qty": new_rem,
@@ -1271,7 +1385,7 @@ def api_get_pnl(month: str = "") -> dict[str, Any]:
 
 
 @app.put("/api/pnl/expenses")
-def api_save_monthly_expenses(req: MonthlyExpenseReq) -> dict[str, Any]:
+def api_save_monthly_expenses(req: MonthlyExpenseReq, request: Request) -> dict[str, Any]:
     elec_cost = round(req.elec_kwh * req.elec_rate, 2)
     with get_db() as conn:
         conn.execute(
@@ -1306,6 +1420,7 @@ def api_save_monthly_expenses(req: MonthlyExpenseReq) -> dict[str, Any]:
                 now_str(),
             ),
         )
+        _audit(conn, request, "pnl", "expenses_save", req.month, f"更新固定开支（房租 ¥{req.rent:.2f} / 兼职 ¥{req.part_time_labor:.2f} / 杂费 ¥{req.misc_cost:.2f}）")
         return get_monthly_pnl(conn, req.month)
 
 
@@ -1374,7 +1489,7 @@ def api_get_settings() -> dict[str, Any]:
 
 
 @app.put("/api/settings")
-def api_update_settings(req: SettingsUpdateReq) -> dict[str, Any]:
+def api_update_settings(req: SettingsUpdateReq, request: Request) -> dict[str, Any]:
     updates: dict[str, Any] = {}
     if req.shop_name is not None and req.shop_name.strip():
         updates["shop_name"] = req.shop_name.strip()
@@ -1393,6 +1508,7 @@ def api_update_settings(req: SettingsUpdateReq) -> dict[str, Any]:
 
     with get_db() as conn:
         new_settings = update_settings(conn, updates)
+        _audit(conn, request, "settings", "settings_update", "shop_settings", f"更新门店参数：{', '.join(updates.keys()) or '无'}")
         return {"ok": True, "settings": new_settings}
 
 
@@ -1424,7 +1540,7 @@ def api_create_local_backup() -> dict[str, Any]:
 
 
 @app.post("/api/system/restore-db")
-async def api_restore_db(file: UploadFile = File(...)) -> dict[str, Any]:
+async def api_restore_db(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
     if len(raw) < 4096 or not raw.startswith(b"SQLite format 3"):
         raise HTTPException(status_code=400, detail="上传的文件不是有效的 SQLite3 数据库文件")
@@ -1436,15 +1552,19 @@ async def api_restore_db(file: UploadFile = File(...)) -> dict[str, Any]:
     except ValueError as exc:
         tmp_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with get_db() as conn:
+        _audit(conn, request, "settings", "restore_db", "fruit_shop.db", "从历史备份文件恢复数据库")
     return {"ok": True, "message": "数据库恢复成功，原库已自动归档至 backups 目录"}
 
 
 @app.post("/api/system/clear-demo")
-def api_clear_demo(req: ClearDemoReq) -> dict[str, Any]:
+def api_clear_demo(req: ClearDemoReq, request: Request) -> dict[str, Any]:
     info = reset_and_clear_demo_data(
         keep_market_prices=req.keep_market_prices,
         keep_recipes=req.keep_recipes,
     )
+    with get_db() as conn:
+        _audit(conn, request, "settings", "clear_demo", "fruit_shop.db", f"清空演示账务数据，备份为 {info['backup_file']}")
     return {
         "ok": True,
         "backup_file": info["backup_file"],
@@ -1453,8 +1573,10 @@ def api_clear_demo(req: ClearDemoReq) -> dict[str, Any]:
 
 
 @app.post("/api/system/reseed-demo")
-def api_reseed_demo() -> dict[str, Any]:
+def api_reseed_demo(request: Request) -> dict[str, Any]:
     reload_demo_data(keep_live_market=True)
+    with get_db() as conn:
+        _audit(conn, request, "settings", "reseed_demo", "fruit_shop.db", "重新载入演示账务数据")
     return {"ok": True, "message": "已重新加载 TATA果物商店 演示数据（保留本地凌家塘实盘行情）"}
 
 
@@ -1463,6 +1585,7 @@ def api_reseed_demo() -> dict[str, Any]:
 
 @app.get("/api/purchase-ledger/records")
 def api_purchase_ledger_list(
+    request: Request,
     startDate: str = "",
     endDate: str = "",
     supplier: str = "",
@@ -1470,7 +1593,7 @@ def api_purchase_ledger_list(
     variety: str = "",
 ) -> dict[str, Any]:
     with get_db() as conn:
-        return list_purchase_records(
+        data = list_purchase_records(
             conn,
             start_date=startDate,
             end_date=endDate,
@@ -1478,34 +1601,57 @@ def api_purchase_ledger_list(
             food=food,
             variety=variety,
         )
+    return data if _is_fin_visible(request) else mask_purchase_ledger_response(data)
 
 
 @app.post("/api/purchase-ledger/records", status_code=201)
-def api_purchase_ledger_create(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def api_purchase_ledger_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     with get_db() as conn:
         record, err = create_purchase_record(conn, payload)
         if err or record is None:
             raise HTTPException(status_code=400, detail=err or "保存失败")
-        return {"ok": True, "record": record, "message": "保存成功"}
+        _audit(
+            conn,
+            request,
+            "purchase",
+            "purchase_create",
+            f"{record['foodName']} ({record['purchaseDate']})",
+            f"新增进货台账：{record['supplier']} / {record['foodName']} {record['quantity']}{record['spec']} ¥{record['amount']:.2f}",
+        )
+        out_rec = record if _is_fin_visible(request) else mask_purchase_record(record)
+        return {"ok": True, "record": out_rec, "message": "保存成功"}
 
 
 @app.put("/api/purchase-ledger/records/{record_id}")
-def api_purchase_ledger_update(record_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def api_purchase_ledger_update(record_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     with get_db() as conn:
         record, err, not_found = update_purchase_record(conn, record_id, payload)
         if not_found:
             raise HTTPException(status_code=404, detail=err or "该记录已被删除或不存在")
         if err or record is None:
             raise HTTPException(status_code=400, detail=err or "修改失败")
-        return {"ok": True, "record": record, "message": "修改已保存"}
+        _audit(
+            conn,
+            request,
+            "purchase",
+            "purchase_update",
+            f"#{record_id} {record['foodName']}",
+            f"修改进货台账：{record['supplier']} / {record['foodName']} {record['quantity']}{record['spec']} ¥{record['amount']:.2f}",
+        )
+        out_rec = record if _is_fin_visible(request) else mask_purchase_record(record)
+        return {"ok": True, "record": out_rec, "message": "修改已保存"}
 
 
 @app.delete("/api/purchase-ledger/records/{record_id}")
-def api_purchase_ledger_delete(record_id: int) -> dict[str, Any]:
+def api_purchase_ledger_delete(record_id: int, request: Request) -> dict[str, Any]:
     with get_db() as conn:
+        row = conn.execute("SELECT food_name, supplier, purchase_date FROM purchase_ledger WHERE id = ?", (record_id,)).fetchone()
         deleted = delete_purchase_record(conn, record_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="该记录不存在或已被删除")
+        target = f"#{record_id} {row['food_name']}" if row else f"#{record_id}"
+        summary = f"删除进货台账：{row['supplier']} / {row['food_name']} ({row['purchase_date']})" if row else f"删除进货台账 #{record_id}"
+        _audit(conn, request, "purchase", "purchase_delete", target, summary)
         return {"ok": True, "message": "已删除"}
 
 
@@ -1543,6 +1689,7 @@ def api_purchase_ledger_export(
 
 @app.post("/api/purchase-ledger/import-backup")
 async def api_purchase_ledger_import_backup(
+    request: Request,
     file: UploadFile = File(...),
     mode: str = Query(default="dedupe", pattern="^(if_empty|dedupe|replace)$"),
 ) -> dict[str, Any]:
@@ -1560,6 +1707,7 @@ async def api_purchase_ledger_import_backup(
     with get_db() as conn:
         try:
             result = import_purchase_backup_records(conn, payload, mode=mode)
+            _audit(conn, request, "purchase", "purchase_import", mode, f"导入进货台账备份：{result.get('imported', 0)} 条新增")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     return result
@@ -1617,31 +1765,52 @@ def api_system_update_apply(req: UpdateApplyReq) -> dict[str, Any]:
 
 
 @app.get("/api/snacks/overview")
-def api_snacks_overview(search: str = "", category: str = "") -> dict[str, Any]:
+def api_snacks_overview(request: Request, search: str = "", category: str = "") -> dict[str, Any]:
     with get_db() as conn:
-        return list_snack_overview(conn, search=search, category=category)
+        data = list_snack_overview(conn, search=search, category=category)
+    return data if _is_fin_visible(request) else mask_snacks_overview(data)
 
 
 @app.get("/api/snacks/lookup")
-def api_snacks_lookup(barcode: str = "") -> dict[str, Any]:
+def api_snacks_lookup(request: Request, barcode: str = "") -> dict[str, Any]:
     with get_db() as conn:
-        return lookup_snack_by_barcode(conn, barcode)
+        data = lookup_snack_by_barcode(conn, barcode)
+    if not _is_fin_visible(request):
+        if data.get("product"):
+            data["product"] = mask_snack_product(data["product"])
+        data["batches"] = [mask_snack_batch(b) for b in data.get("batches") or []]
+        data["financial_masked"] = True
+    return data
 
 
 @app.post("/api/snacks/stock-in", status_code=201)
-def api_snacks_stock_in(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def api_snacks_stock_in(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     with get_db() as conn:
         try:
-            return stock_in_snack(conn, payload)
+            res = stock_in_snack(conn, payload)
+            prod = res.get("product") or {}
+            bat = res.get("batch") or {}
+            _audit(conn, request, "snacks", "snack_stock_in", prod.get("name", ""), f"条码 {prod.get('barcode', '')} 入库 {bat.get('batch_qty', 0)} 件")
+            if not _is_fin_visible(request):
+                if res.get("product"):
+                    res["product"] = mask_snack_product(res["product"])
+                if res.get("batch"):
+                    res["batch"] = mask_snack_batch(res["batch"])
+                res["financial_masked"] = True
+            return res
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.put("/api/snacks/products/{product_id}")
-def api_snacks_update_product(product_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def api_snacks_update_product(product_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     with get_db() as conn:
         try:
-            return {"ok": True, "product": update_snack_product(conn, product_id, payload)}
+            prod = update_snack_product(conn, product_id, payload)
+            _audit(conn, request, "snacks", "snack_update", prod.get("name", f"#{product_id}"), f"更新零食档案 #{product_id}")
+            if not _is_fin_visible(request):
+                prod = mask_snack_product(prod)
+            return {"ok": True, "product": prod}
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
@@ -1649,18 +1818,24 @@ def api_snacks_update_product(product_id: int, payload: dict[str, Any] = Body(..
 
 
 @app.delete("/api/snacks/products/{product_id}")
-def api_snacks_delete_product(product_id: int) -> dict[str, Any]:
+def api_snacks_delete_product(product_id: int, request: Request) -> dict[str, Any]:
     with get_db() as conn:
+        row = conn.execute("SELECT name, barcode FROM snack_products WHERE id = ?", (product_id,)).fetchone()
         if not delete_snack_product(conn, product_id):
             raise HTTPException(status_code=404, detail="未找到该零食商品档案")
+        _audit(conn, request, "snacks", "snack_delete", row["name"] if row else f"#{product_id}", f"删除零食档案 {row['barcode'] if row else ''}")
         return {"ok": True}
 
 
 @app.post("/api/snacks/batches/{batch_id}/consume")
-def api_snacks_consume_batch(batch_id: int, req: SnackBatchConsumeReq) -> dict[str, Any]:
+def api_snacks_consume_batch(batch_id: int, req: SnackBatchConsumeReq, request: Request) -> dict[str, Any]:
     with get_db() as conn:
         try:
-            return {"ok": True, "batch": consume_snack_batch(conn, batch_id, req.used_qty, req.mark_cleared)}
+            bat = consume_snack_batch(conn, batch_id, req.used_qty, req.mark_cleared)
+            _audit(conn, request, "snacks", "snack_consume", f"batch#{batch_id}", f"核减/出清零食库存，剩余 {bat.get('remaining_qty', 0)}")
+            if not _is_fin_visible(request):
+                bat = mask_snack_batch(bat)
+            return {"ok": True, "batch": bat}
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
@@ -1691,11 +1866,13 @@ def api_snacks_export_miniprogram(scope: str = "all", default_image_url: str = "
 
 
 @app.post("/api/snacks/import-excel")
-async def api_snacks_import_excel(file: UploadFile = File(...)) -> dict[str, Any]:
+async def api_snacks_import_excel(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
     raw = await file.read()
     with get_db() as conn:
         try:
-            return import_snacks_from_spreadsheet(conn, raw, filename=file.filename or "")
+            res = import_snacks_from_spreadsheet(conn, raw, filename=file.filename or "")
+            _audit(conn, request, "snacks", "snack_import", file.filename or "excel", f"导入零食表格：{res.get('imported', 0)} 条")
+            return res
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1706,6 +1883,7 @@ async def api_snacks_import_excel(file: UploadFile = File(...)) -> dict[str, Any
 class LoginReq(BaseModel):
     username: str
     password: str
+    trusted_device: bool = False
 
 
 class ChangePasswordReq(BaseModel):
@@ -1722,6 +1900,8 @@ class AdminUserCreateReq(BaseModel):
     permissions: list[str] = Field(default_factory=list)
     is_active: bool = True
     must_change_password: bool = False
+    hourly_rate: float = Field(default=0.0, ge=0.0)
+    allow_trusted_device: bool = False
     note: str = ""
 
 
@@ -1732,6 +1912,8 @@ class AdminUserUpdateReq(BaseModel):
     permissions: list[str] | None = None
     is_active: bool | None = None
     must_change_password: bool | None = None
+    hourly_rate: float | None = Field(default=None, ge=0.0)
+    allow_trusted_device: bool | None = None
     note: str | None = None
 
 
@@ -1769,12 +1951,13 @@ def api_auth_login(req: LoginReq, request: Request) -> Response:
     ua = request.headers.get("user-agent", "")
     try:
         with get_db() as conn:
-            user, token = authenticate_user(
+            user, token, is_trusted = authenticate_user(
                 conn,
                 req.username,
                 req.password,
                 client_ip=ip,
                 user_agent=ua,
+                trusted_device=req.trusted_device,
             )
     except PermissionError as exc:
         msg = str(exc)
@@ -1793,18 +1976,21 @@ def api_auth_login(req: LoginReq, request: Request) -> Response:
             "is_admin": user["role"] == "admin",
             "permissions": user["permissions"],
             "must_change_password": user["must_change_password"],
+            "trusted_device_active": is_trusted,
         }
     )
     is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
-    # Strictly session cookie: no max_age / expires so closing the browser invalidates login.
-    resp.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=token,
-        httponly=True,
-        samesite="lax",
-        secure=is_https,
-        path="/",
-    )
+    cookie_kwargs: dict[str, Any] = {
+        "key": SESSION_COOKIE_NAME,
+        "value": token,
+        "httponly": True,
+        "samesite": "lax",
+        "secure": is_https,
+        "path": "/",
+    }
+    if is_trusted:
+        cookie_kwargs["max_age"] = TRUSTED_SESSION_DAYS * 86400
+    resp.set_cookie(**cookie_kwargs)
     return resp
 
 
@@ -1897,6 +2083,8 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
             ov = list_snack_overview(conn)
             snack_urgent = int(ov["summary"].get("expired_count", 0)) + int(ov["summary"].get("red_count", 0))
 
+        oa_badges = get_oa_badge_counts(conn, user)
+
     db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
     return {
         "shop_name": settings.get("shop_name", "TATA果物商店"),
@@ -1909,6 +2097,7 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
             "settle_pending": settle_pending,
             "fruit_expiring": fruit_expiring,
             "snack_urgent": snack_urgent,
+            **oa_badges,
         },
     }
 
@@ -1948,6 +2137,8 @@ def api_admin_create_user(req: AdminUserCreateReq, request: Request) -> dict[str
                 permissions=req.permissions,
                 is_active=req.is_active,
                 must_change_password=req.must_change_password,
+                hourly_rate=req.hourly_rate,
+                allow_trusted_device=req.allow_trusted_device,
                 note=req.note,
                 actor_username=actor["username"],
                 client_ip=ip,
@@ -1972,6 +2163,8 @@ def api_admin_update_user(user_id: int, req: AdminUserUpdateReq, request: Reques
                 permissions=req.permissions,
                 is_active=req.is_active,
                 must_change_password=req.must_change_password,
+                hourly_rate=req.hourly_rate,
+                allow_trusted_device=req.allow_trusted_device,
                 note=req.note,
                 actor_user_id=int(actor["id"]),
                 actor_username=actor["username"],
@@ -2053,3 +2246,430 @@ def api_admin_audit_logs(limit: int = Query(default=50, ge=1, le=200)) -> dict[s
     with get_db() as conn:
         logs = list_audit_logs(conn, limit=limit)
     return {"count": len(logs), "logs": logs}
+
+
+@app.get("/api/admin/business-audit-logs")
+def api_admin_business_audit_logs(
+    actor: str = "",
+    module: str = "",
+    start_date: str = "",
+    end_date: str = "",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=25, ge=1, le=100),
+) -> dict[str, Any]:
+    with get_db() as conn:
+        return query_audit_logs(
+            conn,
+            actor=actor,
+            module=module,
+            start_date=start_date,
+            end_date=end_date,
+            page=page,
+            page_size=page_size,
+        )
+
+
+# -------------------- Module 10: Store Collaborative OA (v3.2.0) --------------------
+
+
+class OaClockReq(BaseModel):
+    note: str = ""
+
+
+class OaAttendanceAdjustReq(BaseModel):
+    clock_in_at: str | None = None
+    clock_out_at: str | None = None
+    hours: float | None = Field(default=None, ge=0.0)
+    note: str = ""
+
+
+class OaSyncPayrollReq(BaseModel):
+    month: str = ""
+
+
+class OaShiftAssignReq(BaseModel):
+    shift_date: str
+    shift_slot: str
+    user_ids: list[int] = Field(default_factory=list)
+    note: str = ""
+
+
+class OaCopyWeekReq(BaseModel):
+    week_start: str = ""
+
+
+class OaSopToggleReq(BaseModel):
+    template_id: int
+    sop_date: str = ""
+    completed: bool = True
+
+
+class OaSopTemplateCreateReq(BaseModel):
+    shift_type: str
+    title: str
+    sort_order: int = 100
+
+
+class OaHandoverCreateReq(BaseModel):
+    title: str
+    content: str = ""
+    priority: str = "normal"
+
+
+class OaApprovalReviewReq(BaseModel):
+    decision: str
+    review_note: str = ""
+
+
+class OaAnnouncementCreateReq(BaseModel):
+    title: str
+    content: str
+    require_confirm: bool = True
+    is_pinned: bool = False
+
+
+class OaRestockCreateReq(BaseModel):
+    item_name: str
+    category: str = "水果"
+    urgency: str = "normal"
+    note: str = ""
+
+
+@app.get("/api/oa/my-workspace")
+def api_oa_my_workspace(request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        return get_my_workspace(conn, _req_user(request))
+
+
+@app.get("/api/oa/attendance")
+def api_oa_attendance(request: Request, month: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return get_attendance_overview(conn, _req_user(request), month=month)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/attendance/clock-in")
+def api_oa_clock_in(request: Request, req: OaClockReq = Body(default=OaClockReq())) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return {"ok": True, "record": clock_in(conn, _req_user(request), client_ip=_client_ip(request), note=req.note)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/attendance/clock-out")
+def api_oa_clock_out(request: Request, req: OaClockReq = Body(default=OaClockReq())) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return {"ok": True, "record": clock_out(conn, _req_user(request), client_ip=_client_ip(request), note=req.note)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/oa/attendance/{record_id}")
+def api_oa_adjust_attendance(record_id: int, req: OaAttendanceAdjustReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = adjust_attendance_record(
+                conn,
+                record_id,
+                clock_in_at=req.clock_in_at,
+                clock_out_at=req.clock_out_at,
+                hours=req.hours,
+                note=req.note,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "record": rec}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/attendance/sync-pnl")
+def api_oa_sync_payroll(req: OaSyncPayrollReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return sync_payroll_to_pnl(conn, req.month, actor_user=_req_user(request), client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/shifts")
+def api_oa_shifts(week_start: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return get_weekly_shifts(conn, week_start=week_start)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/oa/shifts")
+def api_oa_save_shift(req: OaShiftAssignReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return save_shift_assignment(
+                conn,
+                shift_date=req.shift_date,
+                shift_slot=req.shift_slot,
+                user_ids=req.user_ids,
+                note=req.note,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/shifts/copy-prev-week")
+def api_oa_copy_prev_week(req: OaCopyWeekReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return copy_previous_week_shifts(conn, req.week_start, actor_user=_req_user(request), client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/sop")
+def api_oa_sop(sop_date: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return get_sop_checklist(conn, sop_date=sop_date)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/sop/toggle")
+def api_oa_sop_toggle(req: OaSopToggleReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return toggle_sop_item(
+                conn,
+                template_id=req.template_id,
+                sop_date=req.sop_date,
+                completed=req.completed,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/sop/templates", status_code=201)
+def api_oa_sop_template_add(req: OaSopTemplateCreateReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            tpl = create_sop_template(
+                conn,
+                shift_type=req.shift_type,
+                title=req.title,
+                sort_order=req.sort_order,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "template": tpl}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/oa/sop/templates/{template_id}")
+def api_oa_sop_template_del(template_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_sop_template(conn, template_id, actor_user=_req_user(request), client_ip=_client_ip(request))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/handovers")
+def api_oa_handovers(status: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        items = list_handovers(conn, status=status)
+    return {"count": len(items), "items": items}
+
+
+@app.post("/api/oa/handovers", status_code=201)
+def api_oa_handover_create(req: OaHandoverCreateReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = create_handover(
+                conn,
+                title=req.title,
+                content=req.content,
+                priority=req.priority,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/handovers/{handover_id}/handle")
+def api_oa_handover_handle(handover_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = handle_handover(conn, handover_id, actor_user=_req_user(request), client_ip=_client_ip(request))
+            return {"ok": True, "item": item}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/approvals")
+def api_oa_approvals(request: Request, status: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        items = list_approvals(conn, _req_user(request), status=status)
+    return {"count": len(items), "items": items}
+
+
+@app.post("/api/oa/approvals", status_code=201)
+async def api_oa_approval_create(request: Request) -> dict[str, Any]:
+    ct = request.headers.get("content-type", "")
+    photo_path = ""
+    if "multipart/form-data" in ct or "application/x-www-form-urlencoded" in ct:
+        form = await request.form()
+        approval_type = str(form.get("approval_type") or "")
+        title = str(form.get("title") or "")
+        amount = float(form.get("amount") or 0)
+        description = str(form.get("description") or "")
+        batch_raw = str(form.get("batch_id") or "").strip()
+        batch_id = int(batch_raw) if batch_raw.isdigit() else None
+        loss_qty = float(form.get("loss_qty") or 0)
+        expense_month = str(form.get("expense_month") or "")
+        photo = form.get("photo")
+        if photo is not None and hasattr(photo, "read"):
+            raw = await photo.read()
+            if raw:
+                try:
+                    photo_path = save_oa_photo(raw, getattr(photo, "filename", ""))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        body = await request.json()
+        approval_type = str(body.get("approval_type") or "")
+        title = str(body.get("title") or "")
+        amount = float(body.get("amount") or 0)
+        description = str(body.get("description") or "")
+        batch_raw = body.get("batch_id")
+        batch_id = int(batch_raw) if batch_raw else None
+        loss_qty = float(body.get("loss_qty") or 0)
+        expense_month = str(body.get("expense_month") or "")
+
+    with get_db() as conn:
+        try:
+            item = create_approval(
+                conn,
+                approval_type=approval_type,
+                title=title,
+                amount=amount,
+                description=description,
+                photo_path=photo_path,
+                batch_id=batch_id,
+                loss_qty=loss_qty,
+                expense_month=expense_month,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/approvals/{approval_id}/review")
+def api_oa_approval_review(approval_id: int, req: OaApprovalReviewReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = review_approval(
+                conn,
+                approval_id,
+                decision=req.decision,
+                review_note=req.review_note,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "item": item}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/announcements")
+def api_oa_announcements(request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        return list_announcements(conn, _req_user(request))
+
+
+@app.post("/api/oa/announcements", status_code=201)
+def api_oa_announcement_create(req: OaAnnouncementCreateReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = create_announcement(
+                conn,
+                title=req.title,
+                content=req.content,
+                require_confirm=req.require_confirm,
+                is_pinned=req.is_pinned,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/announcements/{announcement_id}/ack")
+def api_oa_announcement_ack(announcement_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return ack_announcement(conn, announcement_id, actor_user=_req_user(request), client_ip=_client_ip(request))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/oa/announcements/{announcement_id}")
+def api_oa_announcement_del(announcement_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_announcement(conn, announcement_id, actor_user=_req_user(request), client_ip=_client_ip(request))
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/restock")
+def api_oa_restock_list(status: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_restock_requests(conn, status=status)
+
+
+@app.post("/api/oa/restock", status_code=201)
+def api_oa_restock_create(req: OaRestockCreateReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = create_restock_request(
+                conn,
+                item_name=req.item_name,
+                category=req.category,
+                urgency=req.urgency,
+                note=req.note,
+                actor_user=_req_user(request),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "item": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/restock/{request_id}/purchase")
+def api_oa_restock_purchase(request_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            item = mark_restock_purchased(conn, request_id, actor_user=_req_user(request), client_ip=_client_ip(request))
+            return {"ok": True, "item": item}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -1010,3 +1010,54 @@ body {
   width: 14px;
   height: 14px;
 }
+
+/* ==================== STORE COLLABORATIVE OA (v3.2.0) ==================== */
+.shift-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 780px;
+}
+.shift-grid-table th,
+.shift-grid-table td {
+  border: 1px solid var(--border-subtle);
+  padding: 8px;
+  vertical-align: top;
+}
+.shift-grid-table th {
+  background: var(--bg-subtle);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.shift-cell {
+  min-height: 70px;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+.shift-cell:hover {
+  background: var(--bg-hover);
+}
+.shift-cell.is-mine {
+  background: var(--brand-orange-soft);
+  box-shadow: inset 0 0 0 1px var(--brand-orange-border);
+}
+.sop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+.sop-row.done {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+}
+.clock-hero-btn {
+  padding: 14px 26px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 800;
+}

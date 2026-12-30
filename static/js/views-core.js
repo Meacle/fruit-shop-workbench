@@ -1,15 +1,208 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
-import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
+import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
+import { openRestockModal } from "/static/js/views-oa.js?v=3.2.0";
 
 /* =========================================================================
- * MODULE 1: 综合看板 (Comprehensive Store Dashboard)
+ * MODULE 1: 综合看板 / 我的门店工作台（普通员工自动财务脱敏）
  * ========================================================================= */
+async function renderStaffWorkspaceView(root) {
+  const ws = await apiRequest("/api/oa/my-workspace");
+  const boot = await refreshGlobalMeta();
+  const working = ws.active_shift;
+  const shopName = boot?.shop_name || "TATA果物商店";
+
+  const unreadAnnsHtml = (ws.unread_announcements || []).length
+    ? ws.unread_announcements
+        .map(
+          (a) => `
+          <div class="panel-amber p-4 flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2"><span class="badge badge-crimson">未读必确认</span><strong class="text-sm">${escapeHtml(a.title)}</strong></div>
+              <div class="text-xs mt-1 whitespace-pre-wrap" style="color: var(--ink-primary);">${escapeHtml(a.content)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary shrink-0" data-ws-ack="${a.id}">我已阅读并知晓</button>
+          </div>`
+        )
+        .join("")
+    : "";
+
+  const shiftsHtml = (ws.my_shifts || []).length
+    ? ws.my_shifts
+        .map(
+          (s) =>
+            `<div class="flex items-center justify-between text-xs p-2.5 rounded-lg" style="background: var(--bg-subtle);">
+              <span class="num font-semibold">${escapeHtml(s.shift_date)}</span>
+              <span class="badge badge-brand">${escapeHtml(s.shift_label)}</span>
+            </div>`
+        )
+        .join("")
+    : `<div class="text-xs py-2" style="color: var(--ink-muted);">今日与明日暂无本人排班安排</div>`;
+
+  const sopItems = (ws.sop?.items || []).slice(0, 10);
+  const sopHtml = sopItems.length
+    ? sopItems
+        .map(
+          (it) => `
+          <label class="sop-row ${it.completed ? "done" : ""} cursor-pointer">
+            <span class="flex items-center gap-2 min-w-0">
+              <input type="checkbox" class="ws-sop-cb" data-tid="${it.id}" ${it.completed ? "checked" : ""} />
+              <span class="text-xs font-semibold truncate ${it.completed ? "line-through" : ""}">${escapeHtml(it.title)}</span>
+            </span>
+            <span class="badge ${it.shift_type === "open" ? "badge-brand" : "badge-neutral"} shrink-0">${escapeHtml(it.shift_label)}</span>
+          </label>`
+        )
+        .join("")
+    : `<div class="text-xs" style="color: var(--ink-muted);">暂无今日 SOP 检查项</div>`;
+
+  const hoHtml = (ws.open_handovers || []).length
+    ? ws.open_handovers
+        .map(
+          (h) => `
+          <div class="${h.priority === "urgent" ? "panel-redline" : "panel-amber"} p-3 flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5 flex-wrap"><span class="badge ${h.priority === "urgent" ? "badge-crimson" : "badge-amber"}">${h.priority === "urgent" ? "紧急" : "交接"}</span><strong class="text-xs">${escapeHtml(h.title)}</strong></div>
+              ${h.content ? `<div class="text-xs mt-0.5" style="color: var(--ink-secondary);">${escapeHtml(h.content)}</div>` : ""}
+              <div class="text-[11px] num mt-0.5" style="color: var(--ink-muted);">${escapeHtml(h.created_by_name)} · ${escapeHtml(h.created_at)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline shrink-0" data-ws-ho="${h.id}">已接手</button>
+          </div>`
+        )
+        .join("")
+    : `<div class="text-xs py-2" style="color: var(--ink-muted);">暂无未处理交接班留言</div>`;
+
+  root.innerHTML = `
+    <section class="view-enter flex flex-col gap-5">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 class="text-2xl font-bold tracking-tight m-0">我的门店工作台</h2>
+          <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
+            ${escapeHtml(shopName)} / 欢迎您，${escapeHtml(state.user?.display_name || "")} / 基准日 <span class="num font-semibold">${escapeHtml(ws.as_of_date)}</span>
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="button" id="ws-restock-btn" class="btn btn-outline">${icon("plus", 15)}<span>提报缺货 / 耗材</span></button>
+          ${hasPerm("pricing:view") ? `<button type="button" id="ws-go-bom" class="btn btn-outline">${icon("tag", 15)}<span>果切标准制作表</span></button>` : ""}
+          ${hasPerm("snacks:view") ? `<button type="button" id="ws-go-snacks" class="btn btn-outline">${icon("barcode", 15)}<span>零食扫码入库</span></button>` : ""}
+          <button type="button" id="ws-go-oa" class="btn btn-primary">${icon("briefcase", 15)}<span>进入门店协同 OA</span></button>
+        </div>
+      </div>
+
+      ${unreadAnnsHtml}
+
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        <div class="panel p-5 xl:col-span-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="text-base font-bold m-0">今日上班打卡</h3>
+              <p class="text-xs m-0 mt-0.5 num" style="color: var(--ink-muted);">本月已累计工时 ${fmtNum(ws.my_total_hours, 2)} 小时</p>
+            </div>
+            <span class="badge ${working ? "badge-emerald" : "badge-neutral"}">${working ? "已上班在岗" : "未打卡"}</span>
+          </div>
+          ${working ? `<div class="text-xs num" style="color: var(--emerald-ink);">上班时间：${escapeHtml(working.clock_in_at)}</div>` : ""}
+          ${
+            working
+              ? `<button type="button" id="ws-clock-out" class="btn btn-danger clock-hero-btn justify-center">${icon("clock", 18)}<span>下班打卡</span></button>`
+              : `<button type="button" id="ws-clock-in" class="btn btn-emerald clock-hero-btn justify-center">${icon("clock", 18)}<span>上班打卡</span></button>`
+          }
+          <div class="pt-3 border-t flex flex-col gap-2" style="border-color: var(--border-subtle);">
+            <div class="text-xs font-bold" style="color: var(--ink-secondary);">今日 / 明日我的排班</div>
+            ${shiftsHtml}
+          </div>
+        </div>
+
+        <div class="panel p-5 xl:col-span-7 flex flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold m-0">今日开闭店 SOP 清单</h3>
+            <span class="badge badge-neutral num">开店 ${ws.sop.summary.open_done}/${ws.sop.summary.open_total} · 闭店 ${ws.sop.summary.close_done}/${ws.sop.summary.close_total}</span>
+          </div>
+          <div class="flex flex-col gap-2">${sopHtml}</div>
+        </div>
+      </div>
+
+      <div class="panel p-5 flex flex-col gap-3">
+        <div class="flex items-center justify-between">
+          <h3 class="text-base font-bold m-0">未处理交接班留言</h3>
+          <button type="button" id="ws-go-ho" class="btn btn-sm btn-outline">发布留言</button>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3">${hoHtml}</div>
+      </div>
+    </section>
+  `;
+
+  root.querySelector("#ws-restock-btn")?.addEventListener("click", () => openRestockModal(() => renderStaffWorkspaceView(root)));
+  root.querySelector("#ws-go-bom")?.addEventListener("click", () => navigateTo("pricing", { pricingTab: "fruitcut" }));
+  root.querySelector("#ws-go-snacks")?.addEventListener("click", () => navigateTo("snacks"));
+  root.querySelector("#ws-go-oa")?.addEventListener("click", () => navigateTo("oa", { oaTab: "attendance" }));
+  root.querySelector("#ws-go-ho")?.addEventListener("click", () => navigateTo("oa", { oaTab: "sop" }));
+  root.querySelector("#ws-clock-in")?.addEventListener("click", async () => {
+    try {
+      await apiRequest("/api/oa/attendance/clock-in", { method: "POST", body: {} });
+      toast("上班打卡成功", "ok");
+      await renderStaffWorkspaceView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  root.querySelector("#ws-clock-out")?.addEventListener("click", async () => {
+    try {
+      const res = await apiRequest("/api/oa/attendance/clock-out", { method: "POST", body: {} });
+      toast(`下班打卡成功，本次工时 ${fmtNum(res.record?.hours || 0, 2)} 小时`, "ok");
+      await renderStaffWorkspaceView(root);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+  root.querySelectorAll("[data-ws-ack]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await apiRequest(`/api/oa/announcements/${btn.dataset.wsAck}/ack`, { method: "POST" });
+      toast("已确认阅读公告", "ok");
+      await renderStaffWorkspaceView(root);
+    });
+  });
+  root.querySelectorAll(".ws-sop-cb").forEach((cb) => {
+    cb.addEventListener("change", async () => {
+      await apiRequest("/api/oa/sop/toggle", {
+        method: "POST",
+        body: { template_id: Number(cb.dataset.tid), sop_date: ws.as_of_date, completed: cb.checked },
+      });
+      await renderStaffWorkspaceView(root);
+    });
+  });
+  root.querySelectorAll("[data-ws-ho]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await apiRequest(`/api/oa/handovers/${btn.dataset.wsHo}/handle`, { method: "POST" });
+      toast("已接手处理", "ok");
+      await renderStaffWorkspaceView(root);
+    });
+  });
+}
+
 export async function renderDashboardView() {
   const root = document.getElementById("view-root");
-  const dash = await refreshGlobalMeta();
+  if (!root) return;
+  if (!canViewFinance()) {
+    await renderStaffWorkspaceView(root);
+    return;
+  }
+  const dash = await apiRequest("/api/dashboard");
+  const boot = await refreshGlobalMeta();
   if (!dash || !root) return;
+  const pendingApprovals = Number(boot?.badges?.pending_approvals || 0);
+  const pendingRestock = Number(boot?.badges?.pending_restock || 0);
+  const oaAlertBar =
+    canManageOa() && (pendingApprovals > 0 || pendingRestock > 0)
+      ? `<div class="panel-amber px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs font-semibold" style="color: var(--amber-ink);">
+            协同 OA 待办提醒：${pendingApprovals > 0 ? `待审批报销/报损 <strong>${pendingApprovals}</strong> 单` : ""}${pendingApprovals > 0 && pendingRestock > 0 ? " · " : ""}${pendingRestock > 0 ? `次日待采购缺货提报 <strong>${pendingRestock}</strong> 项` : ""}
+          </div>
+          <div class="flex gap-2">
+            ${pendingApprovals > 0 ? `<button type="button" id="dash-go-apr" class="btn btn-sm btn-amber">去审批</button>` : ""}
+            ${pendingRestock > 0 ? `<button type="button" id="dash-go-rs" class="btn btn-sm btn-outline">查看采购待办</button>` : ""}
+          </div>
+        </div>`
+      : "";
 
   const k = dash.kpis;
   const shrinkCardClass = k.is_shrinkage_alert ? "panel-redline" : "panel";
@@ -50,6 +243,7 @@ export async function renderDashboardView() {
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-6">
+      ${oaAlertBar}
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 class="text-2xl font-bold tracking-tight m-0">综合看板</h2>
@@ -222,6 +416,8 @@ export async function renderDashboardView() {
   root.querySelector("#dash-go-settle")?.addEventListener("click", () => navigateTo("settlement"));
   root.querySelector("#dash-go-inventory")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-shrink")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
+  root.querySelector("#dash-go-apr")?.addEventListener("click", () => navigateTo("oa", { oaTab: "approvals" }));
+  root.querySelector("#dash-go-rs")?.addEventListener("click", () => navigateTo("oa", { oaTab: "restock" }));
 }
 
 /* =========================================================================

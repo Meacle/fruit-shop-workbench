@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
+import { apiRequest, escapeHtml } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
 
 export function todayIso() {
   const d = new Date();
@@ -15,6 +15,7 @@ export function currentMonthIso() {
 
 export const VIEW_PERMS = {
   dashboard: ["dashboard:view"],
+  oa: [],
   market: ["market:view"],
   purchase: ["purchase:view"],
   pricing: ["pricing:view"],
@@ -28,6 +29,7 @@ export const VIEW_PERMS = {
 
 export const VIEW_ORDER = [
   "dashboard",
+  "oa",
   "market",
   "purchase",
   "pricing",
@@ -47,6 +49,7 @@ export const state = {
   pricingTab: "fruitcut", // fruitcut | retail
   pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
   opsTab: "inventory", // inventory | pnl
+  oaTab: "attendance", // attendance | shifts | sop | approvals | announcements | restock
   theme: localStorage.getItem("tata_workbench_theme") || "light",
   dashboardCache: null,
   marketSelectedFruit: "车厘子",
@@ -149,8 +152,17 @@ export function hasAnyPerm(...perms) {
   return perms.some((p) => state.permissions.has(p));
 }
 
+export function canViewFinance() {
+  return hasPerm("view_cost_and_margin");
+}
+
+export function canManageOa() {
+  return hasPerm("oa:manage");
+}
+
 export function canAccessView(view) {
   if (!state.user) return false;
+  if (view === "oa") return true;
   if (view === "admin") return state.isAdmin;
   if (state.isAdmin) return true;
   const reqs = VIEW_PERMS[view];
@@ -321,6 +333,17 @@ export async function refreshGlobalMeta() {
         snackBadge.classList.add("hidden");
       }
     }
+
+    const oaBadge = document.getElementById("nav-badge-oa");
+    const oaTotal = Number(badges.oa_badge_total || 0);
+    if (oaBadge) {
+      if (oaTotal > 0) {
+        oaBadge.textContent = `${oaTotal}`;
+        oaBadge.classList.remove("hidden");
+      } else {
+        oaBadge.classList.add("hidden");
+      }
+    }
     return boot;
   } catch (err) {
     if (err.status !== 401 && err.code !== "PASSWORD_CHANGE_REQUIRED") {
@@ -374,6 +397,9 @@ export async function navigateTo(view, options = {}) {
   }
   if (options.pricingMode) {
     state.pricingMode = options.pricingMode;
+  }
+  if (options.oaTab) {
+    state.oaTab = options.oaTab;
   }
 
   applyNavPermissions();

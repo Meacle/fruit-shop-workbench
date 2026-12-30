@@ -45,6 +45,7 @@ def check_static_preflight_and_desensitization() -> None:
         ROOT / "static" / "js" / "views-ops.js",
         ROOT / "static" / "js" / "views-snacks.js",
         ROOT / "static" / "js" / "views-admin.js",
+        ROOT / "static" / "js" / "views-oa.js",
         ROOT / "static" / "js" / "charts.js",
         ROOT / "static" / "js" / "icons.js",
         ROOT / "static" / "js" / "api.js",
@@ -100,6 +101,11 @@ def run_verification() -> None:
 
         try:
             db_mod.init_schema(test_db)
+            # Reset auth tables ONLY inside isolated temp copy so test works after live admin password change
+            with db_mod.get_db(test_db) as c:
+                c.execute("DELETE FROM user_sessions")
+                c.execute("DELETE FROM users")
+                auth_mod.ensure_default_admin(c)
             with TestClient(app) as client:
                 client.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD})
                 client.post(

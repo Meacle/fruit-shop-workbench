@@ -5,6 +5,7 @@
 *.sqlite
 *.sqlite3
 backups/
+static/uploads/oa/
 
 # Python virtual environments & bytecode
 venv/

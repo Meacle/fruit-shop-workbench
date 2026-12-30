@@ -161,6 +161,10 @@ def run_tests() -> None:
 
             with TestClient(app) as client:
                 auth_mod.clear_rate_limits()
+                with db_mod.get_db(test_db) as c:
+                    c.execute("DELETE FROM user_sessions")
+                    c.execute("DELETE FROM users")
+                    auth_mod.ensure_default_admin(c)
                 r_login = client.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD})
                 assert r_login.status_code == 200, r_login.text
                 r_cp = client.post(
@@ -275,7 +279,7 @@ def run_tests() -> None:
 
                 # 6. 热更新状态/配置与 ZIP 覆盖防丢库保护测试
                 st_resp = client.get("/api/system/update/status")
-                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "3.1.0"
+                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "3.2.0"
                 cfg_resp = client.put(
                     "/api/system/update/config",
                     json={"update_repo_url": "https://github.com/Meacle/fruit-shop-workbench", "update_branch": "main", "update_proxy": ""},

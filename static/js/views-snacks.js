@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
 
 /* =========================================================================
  * MODULE: 零食管理 (Barcode Scan Stock-in + 45d/30d Expiry + Mini-program XLSX)
@@ -47,8 +47,10 @@ export async function renderSnacksView() {
   const canEdit = hasPerm("snacks:edit");
   const canDelete = hasPerm("snacks:delete");
   const canExport = hasPerm("snacks:export");
+  const showFin = canViewFinance();
 
   const data = await apiRequest(`/api/snacks/overview?${q.toString()}`);
+  const masked = !showFin || Boolean(data.financial_masked);
   const s = data.summary;
   const th = data.thresholds;
   const defaultImgUrl = data.miniprogram_default_image_url || "";
@@ -87,12 +89,16 @@ export async function renderSnacksView() {
           <td class="font-bold">${escapeHtml(p.name)}</td>
           <td class="text-xs">${escapeHtml(p.category)}</td>
           <td class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(p.spec || p.summary || "-")}</td>
-          <td class="text-right num">${fmtMoney(p.cost_price)}</td>
+          ${masked ? "" : `<td class="text-right num">${fmtMoney(p.cost_price)}</td>`}
           <td class="text-right num font-bold" style="color: var(--emerald-ink);">${fmtMoney(p.retail_price)}</td>
-          <td class="text-right num text-xs">
-            毛利 ${fmtNum(p.gross_margin_pct, 1)}%<br/>
-            <span style="color: var(--ink-muted);">加价 ${fmtNum(p.markup_pct, 1)}%</span>
-          </td>
+          ${
+            masked
+              ? ""
+              : `<td class="text-right num text-xs">
+                  毛利 ${fmtNum(p.gross_margin_pct, 1)}%<br/>
+                  <span style="color: var(--ink-muted);">加价 ${fmtNum(p.markup_pct, 1)}%</span>
+                </td>`
+          }
           <td class="text-right num font-bold">${fmtNum(p.total_stock, 0)} ${escapeHtml(p.unit)}</td>
           <td class="text-right whitespace-nowrap">
             <div class="inline-flex gap-1">
@@ -104,7 +110,7 @@ export async function renderSnacksView() {
         </tr>`
         )
         .join("")
-    : `<tr><td colspan="9" class="text-center py-8 text-xs" style="color: var(--ink-muted);">暂无零食档案，请在上方扫码或手动录入第一款零食</td></tr>`;
+    : `<tr><td colspan="${masked ? 7 : 9}" class="text-center py-8 text-xs" style="color: var(--ink-muted);">暂无零食档案，请在上方扫码或手动录入第一款零食</td></tr>`;
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-5">
@@ -206,15 +212,15 @@ export async function renderSnacksView() {
               <label class="field-label" for="sn-qty">入库数量</label>
               <input id="sn-qty" type="number" step="1" min="1" required class="field-input num font-bold" value="1" />
             </div>
-            <div class="field-group md:col-span-2">
+            <div class="field-group md:col-span-2 ${masked ? "hidden" : ""}">
               <label class="field-label" for="sn-cost">进货单价 (元)</label>
-              <input id="sn-cost" type="number" step="0.01" min="0" required class="field-input num font-bold" placeholder="0.00" />
+              <input id="sn-cost" type="number" step="0.01" min="0" ${masked ? "" : "required"} class="field-input num font-bold" placeholder="0.00" value="${masked ? "0" : ""}" />
             </div>
             <div class="field-group md:col-span-2">
               <label class="field-label" for="sn-retail">零售价 (元)</label>
               <input id="sn-retail" type="number" step="0.01" min="0" required class="field-input num font-bold" placeholder="0.00" />
             </div>
-            <div class="field-group md:col-span-3">
+            <div class="field-group md:col-span-3 ${masked ? "hidden" : ""}">
               <label class="field-label">实时毛利预览</label>
               <div id="sn-profit-preview" class="field-input num text-xs font-bold" style="background: var(--bg-subtle); color: var(--emerald-ink);">毛利 0.0% / 加价 0.0%</div>
             </div>
@@ -300,9 +306,9 @@ export async function renderSnacksView() {
                 <th>名称</th>
                 <th>分类</th>
                 <th>规格/简介</th>
-                <th class="text-right">进价</th>
+                ${masked ? "" : `<th class="text-right">进价</th>`}
                 <th class="text-right">零售价</th>
-                <th class="text-right">毛利/加价</th>
+                ${masked ? "" : `<th class="text-right">毛利/加价</th>`}
                 <th class="text-right">在库库存</th>
                 <th class="text-right">操作</th>
               </tr>

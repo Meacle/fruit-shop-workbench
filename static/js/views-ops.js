@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
-import { icon } from "/static/js/icons.js?v=3.1.0";
-import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
+import { icon } from "/static/js/icons.js?v=3.2.0";
+import { canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
 
 /* =========================================================================
  * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
@@ -762,7 +762,9 @@ async function renderInventorySubView(slot) {
     category: state.inventoryFilter.category,
   });
   const canInvEdit = hasPerm("inventory:edit");
+  const showInvFin = canViewFinance();
   const data = await apiRequest(`/api/inventory/batches?${q.toString()}`);
+  const invMasked = !showInvFin || Boolean(data.financial_masked);
 
   const clearanceRows = data.expiring_clearance.length
     ? data.expiring_clearance
@@ -777,8 +779,8 @@ async function renderInventorySubView(slot) {
             </span>
           </td>
           <td class="text-right num font-bold">${fmtNum(b.remaining_qty, 2)} ${escapeHtml(b.unit)}</td>
-          <td class="text-right num">${fmtMoney(b.unit_cost)}/${escapeHtml(b.unit)}</td>
-          <td class="text-right num font-semibold">${fmtMoney(b.estimated_value)}</td>
+          <td class="text-right num">${invMasked ? "已脱敏" : `${fmtMoney(b.unit_cost)}/${escapeHtml(b.unit)}`}</td>
+          <td class="text-right num font-semibold">${invMasked ? "已脱敏" : fmtMoney(b.estimated_value)}</td>
           <td class="text-xs font-medium" style="color: var(--amber-ink);">${escapeHtml(b.advice)}</td>
           <td class="text-right">
             ${
@@ -816,8 +818,8 @@ async function renderInventorySubView(slot) {
               <td><span class="badge badge-neutral">${escapeHtml(b.category)}</span></td>
               <td class="text-right num">${fmtNum(b.weight_qty, 2)} ${escapeHtml(b.unit)}</td>
               <td class="text-right num font-bold">${fmtNum(b.remaining_qty, 2)} ${escapeHtml(b.unit)}</td>
-              <td class="text-right num">${fmtMoney(b.unit_cost)}</td>
-              <td class="text-right num">${fmtMoney(b.total_cost)}</td>
+              <td class="text-right num">${invMasked ? "已脱敏" : fmtMoney(b.unit_cost)}</td>
+              <td class="text-right num">${invMasked ? "已脱敏" : fmtMoney(b.total_cost)}</td>
               <td class="num text-xs">${escapeHtml(b.purchase_date)}</td>
               <td class="num text-xs">${escapeHtml(b.expiry_date)} ${expBadge}</td>
               <td class="text-right">
@@ -845,8 +847,8 @@ async function renderInventorySubView(slot) {
           <td class="num text-xs">${escapeHtml(s.loss_date)}</td>
           <td class="font-semibold">${escapeHtml(s.item_name)}</td>
           <td class="text-right num">${fmtNum(s.loss_qty, 2)}</td>
-          <td class="text-right num">${fmtMoney(s.unit_cost)}</td>
-          <td class="text-right num font-bold" style="color: var(--crimson-ink);">${fmtMoney(s.loss_amount)}</td>
+          <td class="text-right num">${invMasked ? "已脱敏" : fmtMoney(s.unit_cost)}</td>
+          <td class="text-right num font-bold" style="color: var(--crimson-ink);">${invMasked ? "已脱敏" : fmtMoney(s.loss_amount)}</td>
           <td class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(s.reason || "-")}</td>
         </tr>`
         )
@@ -1403,7 +1405,7 @@ export async function renderSettingsView() {
   ]);
   const s = data.settings;
   const upd = updStatus || {
-    app_version: "3.1.0",
+    app_version: "3.2.0",
     is_git_repo: false,
     branch: s.update_branch || "main",
     local_commit_short: "未知",
