@@ -6,17 +6,108 @@
   <title>TATA果物商店 · 本地经营工作台</title>
   <script src="/static/vendor/tailwind.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
-  <script src="/static/vendor/html5-qrcode.min.js?v=3.0.0"></script>
-  <link rel="stylesheet" href="/static/css/workbench.css?v=3.0.0" />
+  <script src="/static/vendor/html5-qrcode.min.js?v=3.1.0"></script>
+  <link rel="stylesheet" href="/static/css/workbench.css?v=3.1.0" />
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Startup Auth Gate (Visible before login) -->
+  <section id="auth-gate" class="auth-stage" aria-label="账号登录">
+    <div class="auth-top-bar">
+      <button type="button" id="auth-theme-toggle-btn" class="btn btn-sm btn-outline">
+        <span id="auth-theme-icon"></span>
+        <span id="auth-theme-label">夜间模式</span>
+      </button>
+    </div>
+
+    <div class="auth-card">
+      <div class="flex items-center gap-3 mb-5">
+        <span class="brand-emblem" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="13" r="8" fill="#F3D152" stroke="#FFF8EE" stroke-width="1.6"/>
+            <path d="M12 5C12.2 2.8 14.2 1.8 16.5 2.4C15.5 4.4 13.7 5.2 12 5Z" fill="#4ADE80"/>
+            <path d="M12 5V21M4.6 13H19.4M6.8 7.8L17.2 18.2M17.2 7.8L6.8 18.2" stroke="#8B3A26" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <div class="min-w-0">
+          <h1 id="auth-shop-name" class="text-xl font-extrabold m-0 truncate" style="color: var(--ink-primary);">TATA果物商店</h1>
+          <p class="text-xs m-0 mt-0.5" style="color: var(--ink-secondary);">本地经营工作台 · 安全登录门禁</p>
+        </div>
+      </div>
+
+      <!-- Card 1: Normal Login -->
+      <div id="login-card">
+        <div id="auth-default-hint" class="panel-amber px-3.5 py-2.5 mb-4 text-xs hidden" style="color: var(--amber-ink);">
+          <strong>首次启用提示：</strong>系统已预置默认管理员账号 <code class="num font-bold">admin</code>，初始密码 <code class="num font-bold">Admin@1234</code>。登录后将强制要求修改密码。
+        </div>
+
+        <div id="login-error-box" class="panel-redline px-3.5 py-2.5 mb-4 text-xs font-medium hidden" style="color: var(--crimson-ink);"></div>
+
+        <form id="login-form" class="flex flex-col gap-4" autocomplete="off">
+          <div class="field-group">
+            <label class="field-label" for="login-username">账号</label>
+            <input id="login-username" name="username" type="text" required class="field-input num" placeholder="请输入登录账号（如 admin）" autocomplete="username" />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="login-password">密码</label>
+            <input id="login-password" name="password" type="password" required class="field-input" placeholder="请输入登录密码" autocomplete="current-password" />
+          </div>
+
+          <button type="submit" id="login-submit-btn" class="btn btn-primary w-full justify-center py-2.5">
+            <span data-icon="lock"></span>
+            <span>登录进入工作台</span>
+          </button>
+        </form>
+
+        <div class="mt-4 pt-3 border-t text-xs flex items-center justify-between gap-2" style="border-color: var(--border-subtle); color: var(--ink-muted);">
+          <span>严格会话模式：关闭浏览器或重启服务后需重新登录</span>
+          <span class="num shrink-0" id="auth-version-tag">v3.1.0</span>
+        </div>
+      </div>
+
+      <!-- Card 2: Forced Password Change on First Login -->
+      <div id="force-pwd-card" class="hidden">
+        <div class="panel-amber px-3.5 py-2.5 mb-4 text-xs" style="color: var(--amber-ink);">
+          <strong>安全要求：</strong>检测到当前账号仍在使用初始密码或待重置密码，必须先修改密码后才能进入工作台。
+        </div>
+
+        <div id="force-pwd-error-box" class="panel-redline px-3.5 py-2.5 mb-4 text-xs font-medium hidden" style="color: var(--crimson-ink);"></div>
+
+        <form id="force-pwd-form" class="flex flex-col gap-3.5" autocomplete="off">
+          <div class="field-group">
+            <label class="field-label" for="fp-old">当前密码</label>
+            <input id="fp-old" type="password" required class="field-input" placeholder="输入当前初始密码" autocomplete="current-password" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="fp-new">新密码（6 到 64 位）</label>
+            <input id="fp-new" type="password" required minlength="6" maxlength="64" class="field-input" placeholder="设置高强度新密码" autocomplete="new-password" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="fp-confirm">确认新密码</label>
+            <input id="fp-confirm" type="password" required minlength="6" maxlength="64" class="field-input" placeholder="再次输入新密码" autocomplete="new-password" />
+          </div>
+
+          <button type="submit" id="fp-submit-btn" class="btn btn-primary w-full justify-center py-2.5">
+            <span data-icon="key"></span>
+            <span>确认修改并进入工作台</span>
+          </button>
+          <button type="button" id="force-logout-btn" class="btn btn-outline w-full justify-center">
+            <span data-icon="logout"></span>
+            <span>退出并返回登录页</span>
+          </button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Workbench Shell (Hidden until authenticated & password changed) -->
+  <div class="app-shell hidden" id="app-shell">
     <!-- Left Fixed Navigation Rail (Desktop-First 260px) -->
     <aside class="sidebar">
-      <div class="flex flex-col gap-5">
-        <!-- Clickable TATA Brand Lockup (Returns to Dashboard) -->
+      <div class="flex flex-col gap-5 min-h-0 overflow-y-auto">
+        <!-- Clickable TATA Brand Lockup (Returns to First Allowed View) -->
         <div>
-          <button type="button" id="sidebar-logo-btn" class="brand-trigger" title="点击返回综合看板">
+          <button type="button" id="sidebar-logo-btn" class="brand-trigger" title="点击返回首页">
             <span class="brand-emblem" aria-hidden="true">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="13" r="8" fill="#F3D152" stroke="#FFF8EE" stroke-width="1.6"/>
@@ -37,67 +128,93 @@
           </p>
         </div>
 
-        <!-- Core Module Navigation (7 Core + Settings) -->
+        <!-- Core Module Navigation (Filtered strictly by RBAC) -->
         <nav class="flex flex-col gap-1.5" id="main-nav" aria-label="主功能导航">
-          <button type="button" class="nav-item active" data-view="dashboard">
+          <button type="button" class="nav-item active" data-view="dashboard" data-perm="dashboard:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="dashboard"></span>
               <span>综合看板</span>
             </span>
           </button>
-          <button type="button" class="nav-item" data-view="market">
+          <button type="button" class="nav-item" data-view="market" data-perm="market:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="market"></span>
               <span>凌家塘每日行情</span>
             </span>
           </button>
-          <button type="button" class="nav-item" data-view="purchase">
+          <button type="button" class="nav-item" data-view="purchase" data-perm="purchase:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="clipboard"></span>
               <span>食品进货台账</span>
             </span>
           </button>
-          <button type="button" class="nav-item" data-view="pricing">
+          <button type="button" class="nav-item" data-view="pricing" data-perm="pricing:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="tag"></span>
               <span>商品定价中心</span>
             </span>
             <span class="badge badge-brand">双口径</span>
           </button>
-          <button type="button" class="nav-item" data-view="snacks">
+          <button type="button" class="nav-item" data-view="snacks" data-perm="snacks:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="barcode"></span>
               <span>零食管理</span>
             </span>
             <span id="nav-badge-snacks" class="badge badge-crimson hidden num">0</span>
           </button>
-          <button type="button" class="nav-item" data-view="settlement">
+          <button type="button" class="nav-item" data-view="settlement" data-perm="settlement:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="settle"></span>
               <span>每日打烊对账</span>
             </span>
             <span id="nav-badge-settle" class="badge badge-amber hidden">待打烊</span>
           </button>
-          <button type="button" class="nav-item" data-view="operations">
+          <button type="button" class="nav-item" data-view="operations" data-perm="inventory:view,pnl:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="calc"></span>
               <span>鲜度报损 / 月度损益</span>
             </span>
             <span id="nav-badge-expiry" class="badge badge-amber hidden num">0</span>
           </button>
-          <div class="my-1 border-t" style="border-color: var(--border-subtle);"></div>
-          <button type="button" class="nav-item" data-view="settings">
+          <div id="nav-divider-admin" class="my-1 border-t" style="border-color: var(--border-subtle);"></div>
+          <button type="button" class="nav-item" data-view="settings" data-perm="settings:view">
             <span class="flex items-center gap-2.5">
               <span data-icon="settings"></span>
               <span>门店设置与备份</span>
             </span>
           </button>
+          <button type="button" id="nav-item-admin" class="nav-item hidden" data-view="admin" data-admin-only="1">
+            <span class="flex items-center gap-2.5">
+              <span data-icon="users"></span>
+              <span>账号与权限管理</span>
+            </span>
+            <span class="badge badge-crimson">管理员</span>
+          </button>
         </nav>
       </div>
 
-      <!-- Bottom Quick Backup & Theme Switch -->
-      <div class="flex flex-col gap-2 pt-4 border-t" style="border-color: var(--border-subtle);">
-        <a href="/api/system/backup-db" class="btn btn-outline w-full justify-center no-underline">
+      <!-- Bottom User Card, Quick Backup & Theme Switch -->
+      <div class="flex flex-col gap-2 pt-3 border-t" style="border-color: var(--border-subtle);">
+        <div class="user-card" id="sidebar-user-card">
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <div class="min-w-0">
+              <div id="sidebar-user-name" class="text-xs font-bold truncate" style="color: var(--ink-primary);">未登录</div>
+              <div id="sidebar-user-meta" class="text-[11px] truncate num" style="color: var(--ink-muted);"></div>
+            </div>
+            <span id="sidebar-user-role-badge" class="badge badge-neutral shrink-0">账号</span>
+          </div>
+          <div class="grid grid-cols-2 gap-1.5 mt-2">
+            <button type="button" id="self-change-pwd-btn" class="btn btn-sm btn-outline justify-center">
+              <span data-icon="key"></span>
+              <span>改密</span>
+            </button>
+            <button type="button" id="logout-btn" class="btn btn-sm btn-danger justify-center">
+              <span data-icon="logout"></span>
+              <span>退出登录</span>
+            </button>
+          </div>
+        </div>
+        <a href="/api/system/backup-db" id="sidebar-backup-link" data-perm="settings:backup" class="btn btn-outline w-full justify-center no-underline">
           <span data-icon="download"></span>
           <span>一键备份 fruit_shop.db</span>
         </a>
@@ -115,7 +232,7 @@
         <div id="demo-top-banner" class="panel-amber px-4 py-2.5 mb-5 flex flex-wrap items-center justify-between gap-3 hidden no-print">
           <div class="flex items-center gap-2 text-xs font-medium" style="color: var(--amber-ink);">
             <span data-icon="alert"></span>
-            <span>当前账本包含 TATA果物商店 演示数据（食品进货台账与零食库为真实数据，不受清空演示影响）。正式营业前可在门店设置页一键清空。</span>
+            <span>当前账本包含 TATA果物商店 演示数据（食品进货台账、零食库与账号数据为真实数据，不受清空演示影响）。正式营业前可在门店设置页一键清空。</span>
           </div>
           <button type="button" id="banner-clear-demo-btn" class="btn btn-sm btn-amber">
             <span>前往清空正式启用</span>
@@ -142,6 +259,6 @@
   <!-- Toast Notification Stack -->
   <div id="toast-root" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=3.0.0"></script>
+  <script type="module" src="/static/js/app.js?v=3.1.0"></script>
 </body>
 </html>

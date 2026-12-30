@@ -1,7 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js";
-import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js";
-import { icon } from "/static/js/icons.js";
-import { closeModal, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
+import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
+import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
 
 /* =========================================================================
  * MODULE 1: 综合看板 (Comprehensive Store Dashboard)
@@ -58,22 +58,10 @@ export async function renderDashboardView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
-          <button type="button" id="dash-go-purchase" class="btn btn-outline">
-            ${icon("clipboard", 15)}
-            <span>食品进货台账</span>
-          </button>
-          <button type="button" id="dash-go-bom" class="btn btn-outline">
-            ${icon("tag", 15)}
-            <span>商品定价中心</span>
-          </button>
-          <button type="button" id="dash-go-snacks" class="btn btn-outline">
-            ${icon("barcode", 15)}
-            <span>零食扫码入库</span>
-          </button>
-          <button type="button" id="dash-go-settle" class="btn btn-primary">
-            ${icon("settle", 15)}
-            <span>${ts.exists ? "复核今日打烊对账" : "执行今日打烊对账"}</span>
-          </button>
+          ${hasPerm("purchase:view") ? `<button type="button" id="dash-go-purchase" class="btn btn-outline">${icon("clipboard", 15)}<span>食品进货台账</span></button>` : ""}
+          ${hasPerm("pricing:view") ? `<button type="button" id="dash-go-bom" class="btn btn-outline">${icon("tag", 15)}<span>商品定价中心</span></button>` : ""}
+          ${hasPerm("snacks:view") ? `<button type="button" id="dash-go-snacks" class="btn btn-outline">${icon("barcode", 15)}<span>零食扫码入库</span></button>` : ""}
+          ${hasPerm("settlement:view") ? `<button type="button" id="dash-go-settle" class="btn btn-primary">${icon("settle", 15)}<span>${ts.exists ? "复核今日打烊对账" : "执行今日打烊对账"}</span></button>` : ""}
         </div>
       </div>
 
@@ -156,7 +144,7 @@ export async function renderDashboardView() {
                 按进货批次成本单价自动折算（单日超 ¥80 标红）
               </p>
             </div>
-            <button type="button" id="dash-go-shrink" class="btn btn-sm btn-outline">录入报损</button>
+            ${hasPerm("inventory:edit") ? `<button type="button" id="dash-go-shrink" class="btn btn-sm btn-outline">录入报损</button>` : ""}
           </div>
           <div style="height: 285px; position: relative;">
             <canvas id="chart-shrinkage"></canvas>
@@ -174,10 +162,7 @@ export async function renderDashboardView() {
                 ${dash.expiring_today.length} 批待处理
               </span>
             </div>
-            <button type="button" id="dash-go-inventory" class="btn btn-sm btn-outline">
-              <span>鲜度报损管理</span>
-              ${icon("arrowRight", 13)}
-            </button>
+            ${hasPerm("inventory:view") ? `<button type="button" id="dash-go-inventory" class="btn btn-sm btn-outline"><span>鲜度报损管理</span>${icon("arrowRight", 13)}</button>` : ""}
           </div>
           <div class="data-table-wrap">
             <table class="data-table">
@@ -199,7 +184,7 @@ export async function renderDashboardView() {
           <div class="panel p-5 flex flex-col gap-3">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-bold m-0">零食临期预警 (45天/30天)</h3>
-              <button type="button" id="dash-card-snacks" class="btn btn-sm btn-outline">去处理</button>
+              ${hasPerm("snacks:view") ? `<button type="button" id="dash-card-snacks" class="btn btn-sm btn-outline">去处理</button>` : ""}
             </div>
             <div>${snackRowsHtml}</div>
           </div>
@@ -289,7 +274,7 @@ export async function renderMarketView() {
             isSel ? "background-color: var(--brand-orange-soft);" : ""
           }">
               <td>
-                <button type="button" class="btn btn-sm btn-outline" data-fav-btn="${escapeHtml(item.name)}" title="置顶收藏">
+                <button type="button" class="btn btn-sm btn-outline ${hasPerm("market:edit") ? "" : "hidden"}" data-fav-btn="${escapeHtml(item.name)}" title="置顶收藏">
                   <span style="color: ${item.is_favorite ? "var(--brand-orange)" : "var(--ink-muted)"};">
                     ${icon(item.is_favorite ? "starFill" : "star", 14)}
                   </span>
@@ -310,9 +295,7 @@ export async function renderMarketView() {
               <td class="num text-xs">${escapeHtml(item.price_date)}</td>
               <td>${sourceLabel(item.source)}</td>
               <td class="text-right">
-                <button type="button" class="btn btn-sm btn-outline" data-to-pricing="${escapeHtml(item.name)}" data-jin="${item.max_price_jin}">
-                  <span>去定价</span>
-                </button>
+                ${hasPerm("pricing:view") ? `<button type="button" class="btn btn-sm btn-outline" data-to-pricing="${escapeHtml(item.name)}" data-jin="${item.max_price_jin}"><span>去定价</span></button>` : `<span class="text-xs" style="color: var(--ink-muted);">-</span>`}
               </td>
             </tr>`;
         })
@@ -330,7 +313,7 @@ export async function renderMarketView() {
             数据源 <span class="num">http://marketprice.ljtsc.cn</span> (果品区) / 本地已沉淀 <span class="num font-semibold">${data.total_cached_records}</span> 条历史记录
           </p>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 ${hasPerm("market:edit") ? "" : "hidden"}">
           <button type="button" id="btn-market-refresh-1d" class="btn btn-primary">
             ${icon("refresh", 15)}
             <span>刷新今日行情</span>

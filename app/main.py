@@ -15,9 +15,30 @@ from typing import Any
 from urllib.parse import quote
 
 from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from app.auth import (
+    PERMISSION_TREE,
+    ROLE_PRESETS,
+    SESSION_COOKIE_NAME,
+    authenticate_user,
+    change_own_password,
+    clear_all_sessions,
+    create_user,
+    delete_user,
+    get_user_by_session_token,
+    has_default_admin_pending_change,
+    list_audit_logs,
+    list_users,
+    reset_user_password,
+    resolve_required_permission,
+    revoke_session_token,
+    revoke_user_sessions,
+    update_user,
+    write_audit_log,
+)
 
 from app.database import (
     BACKUP_DIR,
@@ -88,6 +109,8 @@ STATIC_DIR = ROOT_DIR / "static"
 async def lifespan(_: FastAPI):
     init_schema()
     seed_if_empty()
+    with get_db() as conn:
+        clear_all_sessions(conn)
     open_url = os.environ.get("OPEN_BROWSER", "").strip()
     if open_url:
         threading.Timer(0.8, lambda: webbrowser.open(open_url)).start()
@@ -101,13 +124,65 @@ app = FastAPI(
 )
 
 
-@app.middleware("http")
-async def add_static_nocache_headers(request: Request, call_next):
-    response = await call_next(request)
-    p = request.url.path
-    if p == "/" or p.startswith("/static/js/") or p.startswith("/static/css/"):
+def _apply_cache_headers(path: str, response: Response) -> Response:
+    if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
         response.headers["Cache-Control"] = "no-cache"
+    elif path.startswith("/api/auth/") or path.startswith("/api/admin/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.middleware("http")
+async def enforce_auth_and_cache_headers(request: Request, call_next):
+    path = request.url.path
+    req_perm = resolve_required_permission(request.method, path)
+    if req_perm is not None:
+        raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+        with get_db() as conn:
+            user = get_user_by_session_token(conn, raw_token)
+        if not user:
+            return _apply_cache_headers(
+                path,
+                JSONResponse(
+                    status_code=401,
+                    content={"detail": "请先登录账号", "code": "UNAUTHORIZED"},
+                ),
+            )
+        if user["must_change_password"] and req_perm != "AUTH_ALLOW_PWD_CHANGE":
+            return _apply_cache_headers(
+                path,
+                JSONResponse(
+                    status_code=403,
+                    content={"detail": "首次登录必须先修改初始密码", "code": "PASSWORD_CHANGE_REQUIRED"},
+                ),
+            )
+        if req_perm == "ADMIN_ONLY" and user["role"] != "admin":
+            return _apply_cache_headers(
+                path,
+                JSONResponse(
+                    status_code=403,
+                    content={"detail": "仅管理员账号可访问该功能", "code": "FORBIDDEN"},
+                ),
+            )
+        if isinstance(req_perm, tuple) and user["role"] != "admin":
+            user_perms = set(user["permissions"])
+            if not user_perms.intersection(req_perm):
+                return _apply_cache_headers(
+                    path,
+                    JSONResponse(
+                        status_code=403,
+                        content={
+                            "detail": "当前账号缺少操作权限，请联系管理员配置",
+                            "code": "FORBIDDEN",
+                            "required": list(req_perm),
+                        },
+                    ),
+                )
+        request.state.user = user
+        request.state.session_token = raw_token
+
+    response = await call_next(request)
+    return _apply_cache_headers(path, response)
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -291,7 +366,17 @@ def serve_index() -> FileResponse:
 
 
 @app.get("/api/health")
-def health_check() -> dict[str, Any]:
+def health_check(request: Request) -> dict[str, Any]:
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+    authed = False
+    if raw_token:
+        with get_db() as conn:
+            authed = get_user_by_session_token(conn, raw_token) is not None
+    if not authed:
+        return {
+            "status": "ok",
+            "server_time": now_str(),
+        }
     db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
     return {
         "status": "ok",
@@ -1613,3 +1698,358 @@ async def api_snacks_import_excel(file: UploadFile = File(...)) -> dict[str, Any
             return import_snacks_from_spreadsheet(conn, raw, filename=file.filename or "")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Module 9: Auth & Enterprise OA RBAC --------------------
+
+
+class LoginReq(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordReq(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class AdminUserCreateReq(BaseModel):
+    username: str
+    display_name: str
+    password: str
+    role: str = "staff"
+    role_label: str = ""
+    permissions: list[str] = Field(default_factory=list)
+    is_active: bool = True
+    must_change_password: bool = False
+    note: str = ""
+
+
+class AdminUserUpdateReq(BaseModel):
+    display_name: str | None = None
+    role: str | None = None
+    role_label: str | None = None
+    permissions: list[str] | None = None
+    is_active: bool | None = None
+    must_change_password: bool | None = None
+    note: str | None = None
+
+
+class AdminResetPasswordReq(BaseModel):
+    new_password: str
+    must_change_password: bool = True
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    return request.client.host if request.client else "unknown"
+
+
+@app.get("/api/auth/status")
+def api_auth_status(request: Request) -> dict[str, Any]:
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+    with get_db() as conn:
+        settings = get_settings(conn)
+        user = get_user_by_session_token(conn, raw_token)
+        show_hint = has_default_admin_pending_change(conn)
+    return {
+        "shop_name": settings.get("shop_name", "TATA果物商店"),
+        "authenticated": user is not None,
+        "must_change_password": bool(user["must_change_password"]) if user else False,
+        "show_default_admin_hint": show_hint,
+        "app_version": APP_VERSION,
+    }
+
+
+@app.post("/api/auth/login")
+def api_auth_login(req: LoginReq, request: Request) -> Response:
+    ip = _client_ip(request)
+    ua = request.headers.get("user-agent", "")
+    try:
+        with get_db() as conn:
+            user, token = authenticate_user(
+                conn,
+                req.username,
+                req.password,
+                client_ip=ip,
+                user_agent=ua,
+            )
+    except PermissionError as exc:
+        msg = str(exc)
+        if msg.startswith("RATE_LIMITED:"):
+            raise HTTPException(status_code=429, detail=msg.split(":", 1)[1]) from exc
+        if msg.startswith("DISABLED:"):
+            raise HTTPException(status_code=403, detail=msg.split(":", 1)[1]) from exc
+        raise HTTPException(status_code=403, detail=msg) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    resp = JSONResponse(
+        content={
+            "ok": True,
+            "user": user,
+            "is_admin": user["role"] == "admin",
+            "permissions": user["permissions"],
+            "must_change_password": user["must_change_password"],
+        }
+    )
+    is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    # Strictly session cookie: no max_age / expires so closing the browser invalidates login.
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+        path="/",
+    )
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(request: Request) -> Response:
+    raw_token = request.cookies.get(SESSION_COOKIE_NAME)
+    ip = _client_ip(request)
+    with get_db() as conn:
+        user = get_user_by_session_token(conn, raw_token)
+        revoke_session_token(conn, raw_token)
+        if user:
+            write_audit_log(
+                conn,
+                actor_username=user["username"],
+                action="logout",
+                target_username=user["username"],
+                detail="主动退出登录",
+                client_ip=ip,
+            )
+    resp = JSONResponse(content={"ok": True})
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
+@app.get("/api/auth/me")
+def api_auth_me(request: Request) -> dict[str, Any]:
+    user = request.state.user
+    with get_db() as conn:
+        settings = get_settings(conn)
+    return {
+        "user": user,
+        "permissions": user["permissions"],
+        "is_admin": user["role"] == "admin",
+        "must_change_password": user["must_change_password"],
+        "shop_name": settings.get("shop_name", "TATA果物商店"),
+        "permissions_tree": PERMISSION_TREE,
+        "app_version": APP_VERSION,
+    }
+
+
+@app.post("/api/auth/change-password")
+def api_auth_change_password(req: ChangePasswordReq, request: Request) -> dict[str, Any]:
+    user = request.state.user
+    keep_token = getattr(request.state, "session_token", None)
+    ip = _client_ip(request)
+    with get_db() as conn:
+        try:
+            updated = change_own_password(
+                conn,
+                int(user["id"]),
+                req.old_password,
+                req.new_password,
+                keep_raw_token=keep_token,
+                client_ip=ip,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "user": updated,
+        "is_admin": updated["role"] == "admin",
+        "permissions": updated["permissions"],
+        "must_change_password": updated["must_change_password"],
+    }
+
+
+@app.get("/api/auth/bootstrap")
+def api_auth_bootstrap(request: Request) -> dict[str, Any]:
+    user = request.state.user
+    is_admin = user["role"] == "admin"
+    perms = set(user["permissions"])
+    today_iso = date.today().isoformat()
+
+    with get_db() as conn:
+        settings = get_settings(conn)
+        settle_pending = None
+        if is_admin or "settlement:view" in perms:
+            row = conn.execute(
+                "SELECT 1 FROM daily_settlements WHERE settle_date = ? LIMIT 1",
+                (today_iso,),
+            ).fetchone()
+            settle_pending = row is None
+
+        fruit_expiring = 0
+        if is_admin or "inventory:view" in perms:
+            fruit_expiring = len(list_expiring_batches(conn, within_days=1))
+
+        snack_urgent = 0
+        if is_admin or "snacks:view" in perms:
+            ov = list_snack_overview(conn)
+            snack_urgent = int(ov["summary"].get("expired_count", 0)) + int(ov["summary"].get("red_count", 0))
+
+    db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
+    return {
+        "shop_name": settings.get("shop_name", "TATA果物商店"),
+        "is_demo_data": bool(settings.get("is_demo_data", False)),
+        "as_of_date": today_iso,
+        "db_file": DB_PATH.name,
+        "db_size_kb": db_size_kb,
+        "app_version": APP_VERSION,
+        "badges": {
+            "settle_pending": settle_pending,
+            "fruit_expiring": fruit_expiring,
+            "snack_urgent": snack_urgent,
+        },
+    }
+
+
+@app.get("/api/admin/permissions-schema")
+def api_admin_permissions_schema() -> dict[str, Any]:
+    return {
+        "permissions_tree": PERMISSION_TREE,
+        "role_presets": ROLE_PRESETS,
+    }
+
+
+@app.get("/api/admin/users")
+def api_admin_list_users() -> dict[str, Any]:
+    with get_db() as conn:
+        data = list_users(conn)
+    return {
+        **data,
+        "permissions_tree": PERMISSION_TREE,
+        "role_presets": ROLE_PRESETS,
+    }
+
+
+@app.post("/api/admin/users", status_code=201)
+def api_admin_create_user(req: AdminUserCreateReq, request: Request) -> dict[str, Any]:
+    actor = request.state.user
+    ip = _client_ip(request)
+    with get_db() as conn:
+        try:
+            created = create_user(
+                conn,
+                username_raw=req.username,
+                display_name=req.display_name,
+                password_raw=req.password,
+                role=req.role,
+                role_label=req.role_label,
+                permissions=req.permissions,
+                is_active=req.is_active,
+                must_change_password=req.must_change_password,
+                note=req.note,
+                actor_username=actor["username"],
+                client_ip=ip,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "user": created}
+
+
+@app.put("/api/admin/users/{user_id}")
+def api_admin_update_user(user_id: int, req: AdminUserUpdateReq, request: Request) -> dict[str, Any]:
+    actor = request.state.user
+    ip = _client_ip(request)
+    with get_db() as conn:
+        try:
+            updated = update_user(
+                conn,
+                user_id,
+                display_name=req.display_name,
+                role=req.role,
+                role_label=req.role_label,
+                permissions=req.permissions,
+                is_active=req.is_active,
+                must_change_password=req.must_change_password,
+                note=req.note,
+                actor_user_id=int(actor["id"]),
+                actor_username=actor["username"],
+                client_ip=ip,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "user": updated}
+
+
+@app.post("/api/admin/users/{user_id}/reset-password")
+def api_admin_reset_password(user_id: int, req: AdminResetPasswordReq, request: Request) -> dict[str, Any]:
+    actor = request.state.user
+    keep_token = getattr(request.state, "session_token", None)
+    ip = _client_ip(request)
+    with get_db() as conn:
+        try:
+            updated = reset_user_password(
+                conn,
+                user_id,
+                req.new_password,
+                must_change_password=req.must_change_password,
+                actor_user_id=int(actor["id"]),
+                actor_username=actor["username"],
+                keep_raw_token=keep_token,
+                client_ip=ip,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "user": updated}
+
+
+@app.post("/api/admin/users/{user_id}/kick")
+def api_admin_kick_user(user_id: int, request: Request) -> dict[str, Any]:
+    actor = request.state.user
+    keep_token = getattr(request.state, "session_token", None) if int(user_id) == int(actor["id"]) else None
+    ip = _client_ip(request)
+    with get_db() as conn:
+        row = conn.execute("SELECT username FROM users WHERE id = ?", (int(user_id),)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="账号不存在")
+        kicked = revoke_user_sessions(conn, int(user_id), keep_raw_token=keep_token)
+        write_audit_log(
+            conn,
+            actor_username=actor["username"],
+            action="kick_sessions",
+            target_username=row["username"],
+            detail=f"管理员强制下线会话 {kicked} 个",
+            client_ip=ip,
+        )
+    return {"ok": True, "kicked": kicked}
+
+
+@app.delete("/api/admin/users/{user_id}")
+def api_admin_delete_user(user_id: int, request: Request) -> dict[str, Any]:
+    actor = request.state.user
+    ip = _client_ip(request)
+    with get_db() as conn:
+        try:
+            return delete_user(
+                conn,
+                user_id,
+                actor_user_id=int(actor["id"]),
+                actor_username=actor["username"],
+                client_ip=ip,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/admin/audit-logs")
+def api_admin_audit_logs(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    with get_db() as conn:
+        logs = list_audit_logs(conn, limit=limit)
+    return {"count": len(logs), "logs": logs}

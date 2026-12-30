@@ -926,6 +926,7 @@ body {
     color: #111111 !important;
   }
   .sidebar,
+  .auth-stage,
   .no-print,
   .toast-stack,
   .modal-backdrop {
@@ -942,4 +943,70 @@ body {
     border: 1px solid #cccccc !important;
     break-inside: avoid;
   }
+}
+
+/* ==================== AUTH GATE & OA RBAC (v3.1.0) ==================== */
+.app-shell.hidden,
+.auth-stage.hidden {
+  display: none !important;
+}
+
+.auth-stage {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(circle at 18% 18%, rgba(232, 106, 30, 0.12), transparent 40%),
+    radial-gradient(circle at 82% 82%, rgba(243, 209, 82, 0.14), transparent 42%),
+    var(--bg-canvas);
+  position: relative;
+}
+
+.auth-top-bar {
+  position: fixed;
+  top: 16px;
+  right: 20px;
+  z-index: 30;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 440px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 28px 28px 22px;
+  box-shadow: var(--shadow-modal);
+}
+
+.user-card {
+  padding: 10px;
+  border-radius: 11px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-matrix-group {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.perm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.perm-check input[type="checkbox"] {
+  accent-color: var(--brand-orange);
+  width: 14px;
+  height: 14px;
 }

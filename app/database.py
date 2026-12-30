@@ -263,6 +263,43 @@ CREATE TABLE IF NOT EXISTS purchase_ledger (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'staff' CHECK(role IN ('admin', 'staff')),
+    role_label TEXT NOT NULL DEFAULT '自定义账号',
+    permissions_json TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    boot_id TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    client_ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_username TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    target_username TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    client_ip TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_market_date ON market_prices(price_date DESC, name);
 CREATE INDEX IF NOT EXISTS idx_market_name ON market_prices(name, price_date ASC);
 CREATE INDEX IF NOT EXISTS idx_member_tx_date ON member_transactions(tx_date DESC, tx_type);
@@ -276,6 +313,8 @@ CREATE INDEX IF NOT EXISTS idx_purchase_ledger_food ON purchase_ledger(food_name
 CREATE INDEX IF NOT EXISTS idx_snack_products_barcode ON snack_products(barcode);
 CREATE INDEX IF NOT EXISTS idx_snack_batches_product ON snack_batches(product_id, status);
 CREATE INDEX IF NOT EXISTS idx_snack_batches_expiry ON snack_batches(status, expiry_date ASC);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_audit_created ON auth_audit_logs(created_at DESC, id DESC);
 """
 
 
@@ -473,6 +512,9 @@ def init_schema(db_path: Path | None = None) -> None:
                 (key, json.dumps(val, ensure_ascii=False), ts),
             )
         _run_incremental_migrations(conn)
+        from app.auth import ensure_default_admin
+
+        ensure_default_admin(conn)
 
 
 def get_settings(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -559,3 +601,5 @@ def restore_db_from_file(uploaded_path: Path, db_path: Path | None = None) -> No
         src.close()
     uploaded_path.unlink(missing_ok=True)
     init_schema(target_db)
+    with get_db(target_db) as conn:
+        conn.execute("DELETE FROM user_sessions")

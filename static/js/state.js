@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js";
-import { icon } from "/static/js/icons.js";
+import { apiRequest, escapeHtml } from "/static/js/api.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
 
 export function todayIso() {
   const d = new Date();
@@ -13,7 +13,36 @@ export function currentMonthIso() {
   return todayIso().slice(0, 7);
 }
 
+export const VIEW_PERMS = {
+  dashboard: ["dashboard:view"],
+  market: ["market:view"],
+  purchase: ["purchase:view"],
+  pricing: ["pricing:view"],
+  fruitcut: ["pricing:view"],
+  snacks: ["snacks:view"],
+  settlement: ["settlement:view"],
+  operations: ["inventory:view", "pnl:view"],
+  settings: ["settings:view"],
+  admin: [],
+};
+
+export const VIEW_ORDER = [
+  "dashboard",
+  "market",
+  "purchase",
+  "pricing",
+  "snacks",
+  "settlement",
+  "operations",
+  "settings",
+  "admin",
+];
+
 export const state = {
+  user: null,
+  permissions: new Set(),
+  isAdmin: false,
+  permissionsTree: [],
   currentView: "dashboard",
   pricingTab: "fruitcut", // fruitcut | retail
   pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
@@ -90,6 +119,87 @@ export const state = {
   renderers: {},
 };
 
+export function setAuthUser(mePayload) {
+  const user = mePayload?.user || null;
+  state.user = user;
+  state.isAdmin = Boolean(mePayload?.is_admin || user?.role === "admin");
+  const perms = mePayload?.permissions || user?.permissions || [];
+  state.permissions = new Set(Array.isArray(perms) ? perms : []);
+  if (Array.isArray(mePayload?.permissions_tree)) {
+    state.permissionsTree = mePayload.permissions_tree;
+  }
+}
+
+export function clearAuthUser() {
+  state.user = null;
+  state.isAdmin = false;
+  state.permissions = new Set();
+  state.dashboardCache = null;
+}
+
+export function hasPerm(perm) {
+  if (!state.user) return false;
+  if (state.isAdmin) return true;
+  return state.permissions.has(perm);
+}
+
+export function hasAnyPerm(...perms) {
+  if (!state.user) return false;
+  if (state.isAdmin) return true;
+  return perms.some((p) => state.permissions.has(p));
+}
+
+export function canAccessView(view) {
+  if (!state.user) return false;
+  if (view === "admin") return state.isAdmin;
+  if (state.isAdmin) return true;
+  const reqs = VIEW_PERMS[view];
+  if (!reqs || reqs.length === 0) return false;
+  return reqs.some((p) => state.permissions.has(p));
+}
+
+export function getFirstAllowedView() {
+  for (const v of VIEW_ORDER) {
+    if (canAccessView(v)) return v;
+  }
+  return null;
+}
+
+export function applyNavPermissions() {
+  document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
+    const allowed = canAccessView(btn.dataset.view);
+    btn.classList.toggle("hidden", !allowed);
+  });
+
+  const adminBtn = document.getElementById("nav-item-admin");
+  if (adminBtn) {
+    adminBtn.classList.toggle("hidden", !state.isAdmin);
+  }
+
+  const divider = document.getElementById("nav-divider-admin");
+  if (divider) {
+    const showLower = canAccessView("settings") || state.isAdmin;
+    divider.classList.toggle("hidden", !showLower);
+  }
+
+  const backupLink = document.getElementById("sidebar-backup-link");
+  if (backupLink) {
+    backupLink.classList.toggle("hidden", !hasPerm("settings:backup"));
+  }
+
+  const nameEl = document.getElementById("sidebar-user-name");
+  const metaEl = document.getElementById("sidebar-user-meta");
+  const badgeEl = document.getElementById("sidebar-user-role-badge");
+  if (state.user) {
+    if (nameEl) nameEl.textContent = state.user.display_name || state.user.username;
+    if (metaEl) metaEl.textContent = `${state.user.username} / ${state.user.role_label || "普通账号"}`;
+    if (badgeEl) {
+      badgeEl.textContent = state.isAdmin ? "管理员" : "普通账号";
+      badgeEl.className = state.isAdmin ? "badge badge-crimson shrink-0" : "badge badge-neutral shrink-0";
+    }
+  }
+}
+
 export function toast(message, type = "ok", durationMs = 4200) {
   const root = document.getElementById("toast-root");
   if (!root) return;
@@ -148,49 +258,52 @@ export function applyTheme(theme) {
       labelEl.textContent = "切换夜间打烊模式";
     }
   }
+  const authThemeLabel = document.getElementById("auth-theme-label");
+  const authThemeIcon = document.getElementById("auth-theme-icon");
+  if (authThemeIcon && authThemeLabel) {
+    authThemeIcon.innerHTML = state.theme === "dark" ? icon("sun", 14) : icon("moon", 14);
+    authThemeLabel.textContent = state.theme === "dark" ? "日间模式" : "夜间模式";
+  }
 }
 
 export async function refreshGlobalMeta() {
+  if (!state.user) return null;
   try {
-    const [dash, health] = await Promise.all([
-      apiRequest("/api/dashboard"),
-      apiRequest("/api/health"),
-    ]);
-    state.dashboardCache = dash;
-
+    const boot = await apiRequest("/api/auth/bootstrap");
     const shopEl = document.getElementById("sidebar-shop-name");
-    if (shopEl && dash.shop_name) {
-      shopEl.textContent = dash.shop_name;
-      document.title = `${dash.shop_name} · 本地经营工作台`;
+    const authShopEl = document.getElementById("auth-shop-name");
+    if (boot.shop_name) {
+      if (shopEl) shopEl.textContent = boot.shop_name;
+      if (authShopEl) authShopEl.textContent = boot.shop_name;
+      document.title = `${boot.shop_name} · 本地经营工作台`;
     }
     const dbMetaEl = document.getElementById("sidebar-db-meta");
-    if (dbMetaEl && health) {
-      dbMetaEl.textContent = `${health.db_file} (${health.db_size_kb} KB)`;
+    if (dbMetaEl && boot.db_file) {
+      dbMetaEl.textContent = `${boot.db_file} (${boot.db_size_kb} KB)`;
     }
 
     const demoPill = document.getElementById("demo-pill");
     const demoBanner = document.getElementById("demo-top-banner");
-    if (dash.is_demo_data) {
+    const bannerBtn = document.getElementById("banner-clear-demo-btn");
+    if (boot.is_demo_data) {
       demoPill?.classList.remove("hidden");
       demoBanner?.classList.remove("hidden");
+      bannerBtn?.classList.toggle("hidden", !hasPerm("settings:view"));
     } else {
       demoPill?.classList.add("hidden");
       demoBanner?.classList.add("hidden");
     }
 
+    const badges = boot.badges || {};
     const settleBadge = document.getElementById("nav-badge-settle");
     if (settleBadge) {
-      if (!dash.today_settlement?.exists) {
-        settleBadge.classList.remove("hidden");
-      } else {
-        settleBadge.classList.add("hidden");
-      }
+      settleBadge.classList.toggle("hidden", !(hasPerm("settlement:view") && badges.settle_pending === true));
     }
 
     const expiryBadge = document.getElementById("nav-badge-expiry");
-    const expCount = dash.expiring_today?.length || 0;
+    const expCount = Number(badges.fruit_expiring || 0);
     if (expiryBadge) {
-      if (expCount > 0) {
+      if (hasPerm("inventory:view") && expCount > 0) {
         expiryBadge.textContent = `${expCount} 临期`;
         expiryBadge.classList.remove("hidden");
       } else {
@@ -199,24 +312,43 @@ export async function refreshGlobalMeta() {
     }
 
     const snackBadge = document.getElementById("nav-badge-snacks");
-    const snackUrgent =
-      (dash.kpis?.snack_expiring_expired || 0) + (dash.kpis?.snack_expiring_red || 0);
+    const snackUrgent = Number(badges.snack_urgent || 0);
     if (snackBadge) {
-      if (snackUrgent > 0) {
+      if (hasPerm("snacks:view") && snackUrgent > 0) {
         snackBadge.textContent = `${snackUrgent} 红标`;
         snackBadge.classList.remove("hidden");
       } else {
         snackBadge.classList.add("hidden");
       }
     }
-    return dash;
+    return boot;
   } catch (err) {
-    toast(err.message || "读取全局状态失败", "error");
+    if (err.status !== 401 && err.code !== "PASSWORD_CHANGE_REQUIRED") {
+      toast(err.message || "读取全局状态失败", "error");
+    }
     return null;
   }
 }
 
+function renderNoPermissionPanel() {
+  const root = document.getElementById("view-root");
+  if (!root) return;
+  root.innerHTML = `
+    <section class="panel p-10 text-center flex flex-col items-center gap-3 my-8">
+      <div class="w-12 h-12 rounded-2xl flex items-center justify-center" style="background: var(--amber-soft); color: var(--amber-ink);">
+        ${icon("lock", 22)}
+      </div>
+      <h2 class="text-lg font-bold m-0">当前账号暂未分配页面权限</h2>
+      <p class="text-xs m-0" style="color: var(--ink-secondary);">
+        请联系门店管理员在「账号与权限管理」中为你开启对应模块访问权限。
+      </p>
+    </section>
+  `;
+}
+
 export async function navigateTo(view, options = {}) {
+  if (!state.user) return;
+
   if (typeof state.cleanupView === "function") {
     try {
       await state.cleanupView();
@@ -242,6 +374,18 @@ export async function navigateTo(view, options = {}) {
   }
   if (options.pricingMode) {
     state.pricingMode = options.pricingMode;
+  }
+
+  applyNavPermissions();
+
+  if (!canAccessView(targetView)) {
+    const fallback = getFirstAllowedView();
+    if (!fallback) {
+      renderNoPermissionPanel();
+      return;
+    }
+    toast("当前账号无权访问该模块，已自动切换至可用页面", "warn");
+    targetView = fallback;
   }
 
   state.currentView = targetView;

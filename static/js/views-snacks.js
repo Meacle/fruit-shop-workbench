@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js";
-import { icon } from "/static/js/icons.js";
-import { closeModal, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
+import { closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
 
 /* =========================================================================
  * MODULE: 零食管理 (Barcode Scan Stock-in + 45d/30d Expiry + Mini-program XLSX)
@@ -44,13 +44,14 @@ export async function renderSnacksView() {
     search: state.snackFilter.search || "",
     category: state.snackFilter.category || "",
   });
-  const [data, cfgRes] = await Promise.all([
-    apiRequest(`/api/snacks/overview?${q.toString()}`),
-    apiRequest("/api/settings"),
-  ]);
+  const canEdit = hasPerm("snacks:edit");
+  const canDelete = hasPerm("snacks:delete");
+  const canExport = hasPerm("snacks:export");
+
+  const data = await apiRequest(`/api/snacks/overview?${q.toString()}`);
   const s = data.summary;
   const th = data.thresholds;
-  const defaultImgUrl = cfgRes?.settings?.miniprogram_default_image_url || "";
+  const defaultImgUrl = data.miniprogram_default_image_url || "";
 
   const expiryRows = data.expiring_batches.length
     ? data.expiring_batches
@@ -70,7 +71,7 @@ export async function renderSnacksView() {
               <td class="num text-xs">${escapeHtml(b.expiry_date)}</td>
               <td class="text-right num font-bold">${fmtNum(b.remaining_qty, 0)} ${escapeHtml(b.unit)}</td>
               <td class="text-right">
-                <button type="button" class="btn btn-sm btn-outline" data-sn-consume="${b.id}" data-sname="${escapeHtml(b.name)}" data-srem="${b.remaining_qty}">核减/出清</button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-outline" data-sn-consume="${b.id}" data-sname="${escapeHtml(b.name)}" data-srem="${b.remaining_qty}">核减/出清</button>` : `<span class="text-xs" style="color: var(--ink-muted);">只读</span>`}
               </td>
             </tr>`;
         })
@@ -95,8 +96,9 @@ export async function renderSnacksView() {
           <td class="text-right num font-bold">${fmtNum(p.total_stock, 0)} ${escapeHtml(p.unit)}</td>
           <td class="text-right whitespace-nowrap">
             <div class="inline-flex gap-1">
-              <button type="button" class="btn btn-sm btn-outline" data-sn-fill="${escapeHtml(p.barcode)}">复购入库</button>
-              <button type="button" class="btn btn-sm btn-danger" data-sn-del="${p.id}" data-sname="${escapeHtml(p.name)}">删除</button>
+              ${canEdit ? `<button type="button" class="btn btn-sm btn-outline" data-sn-fill="${escapeHtml(p.barcode)}">复购入库</button>` : ""}
+              ${canDelete ? `<button type="button" class="btn btn-sm btn-danger" data-sn-del="${p.id}" data-sname="${escapeHtml(p.name)}">删除</button>` : ""}
+              ${!canEdit && !canDelete ? `<span class="text-xs" style="color: var(--ink-muted);">只读</span>` : ""}
             </div>
           </td>
         </tr>`
@@ -114,11 +116,11 @@ export async function renderSnacksView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button type="button" id="sn-import-btn" class="btn btn-outline">
+          <button type="button" id="sn-import-btn" class="btn btn-outline ${canEdit ? "" : "hidden"}">
             ${icon("upload", 15)}
             <span>导入表格</span>
           </button>
-          <button type="button" id="sn-export-mp-btn" class="btn btn-primary">
+          <button type="button" id="sn-export-mp-btn" class="btn btn-primary ${canExport ? "" : "hidden"}">
             ${icon("download", 15)}
             <span>导出小程序商品导入模板 (.xlsx)</span>
           </button>
@@ -146,7 +148,7 @@ export async function renderSnacksView() {
       </div>
 
       <!-- Three-in-One Barcode Scan & Stock-in Console -->
-      <div class="panel p-5 flex flex-col gap-4">
+      <div class="panel p-5 flex flex-col gap-4 ${canEdit ? "" : "hidden"}">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style="border-color: var(--border-subtle);">
           <div>
             <h3 class="text-base font-bold m-0">三合一扫码入库</h3>

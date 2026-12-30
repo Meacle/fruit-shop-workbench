@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js";
-import { icon } from "/static/js/icons.js";
-import { closeModal, openModal, state, toast, todayIso } from "/static/js/state.js";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
+import { closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
 
 /* =========================================================================
  * MODULE: 食品进货台账 (Food Purchase Ledger)
@@ -182,6 +182,10 @@ export async function renderPurchaseLedgerView() {
   let entryCollapsed = false;
   let moreExpanded = false;
 
+  const canEdit = hasPerm("purchase:edit");
+  const canDelete = hasPerm("purchase:delete");
+  const canExport = hasPerm("purchase:export");
+
   const sticky = state.purchaseSticky;
   const filters = state.purchaseFilter;
   if (!sticky.purchaseDate) sticky.purchaseDate = todayIso();
@@ -197,7 +201,7 @@ export async function renderPurchaseLedgerView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button type="button" id="pl-import-json-btn" class="btn btn-outline">
+          <button type="button" id="pl-import-json-btn" class="btn btn-outline ${canEdit ? "" : "hidden"}">
             ${icon("upload", 15)}
             <span>导入旧台账 JSON</span>
           </button>
@@ -225,7 +229,7 @@ export async function renderPurchaseLedgerView() {
           <span class="text-xs font-bold" style="color: var(--brand-orange-hover);">累计进货总金额</span>
           <div id="pl-stat-amount" class="text-3xl font-bold num" style="color: var(--brand-orange-hover);">¥0.00</div>
         </div>
-        <div class="panel p-4 flex flex-col justify-between gap-2">
+        <div class="panel p-4 flex flex-col justify-between gap-2 ${canExport ? "" : "hidden"}">
           <div class="pl-export-wrap">
             <button type="button" id="pl-export-btn" class="btn btn-primary w-full justify-center" aria-expanded="false">
               ${icon("download", 15)}
@@ -247,7 +251,7 @@ export async function renderPurchaseLedgerView() {
       </div>
 
       <!-- 极速进货登记表单 -->
-      <div class="panel overflow-hidden">
+      <div class="panel overflow-hidden ${canEdit ? "" : "hidden"}">
         <button type="button" id="pl-collapse-btn" class="pl-collapse-header" aria-expanded="true">
           <div class="flex items-center gap-2.5 text-left">
             <span class="badge badge-brand">录单</span>
@@ -567,8 +571,9 @@ export async function renderPurchaseLedgerView() {
             <td class="text-xs max-w-[180px] truncate" title="${escapeHtml(r.supplierContact)}">${escapeHtml(r.supplierContact)}</td>
             <td class="text-right whitespace-nowrap">
               <div class="inline-flex gap-1">
-                <button type="button" class="btn btn-sm btn-outline" data-pl-edit="${r.id}">编辑</button>
-                <button type="button" class="btn btn-sm btn-danger" data-pl-delete="${r.id}">删除</button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-outline" data-pl-edit="${r.id}">编辑</button>` : ""}
+                ${canDelete ? `<button type="button" class="btn btn-sm btn-danger" data-pl-delete="${r.id}">删除</button>` : ""}
+                ${!canEdit && !canDelete ? `<span class="text-xs" style="color: var(--ink-muted);">只读</span>` : ""}
               </div>
             </td>
           </tr>
@@ -597,9 +602,9 @@ export async function renderPurchaseLedgerView() {
                 }).join("")}
               </div>
               <div class="flex flex-wrap gap-2 mt-3">
-                <button type="button" class="btn btn-sm btn-primary" data-pl-msave="${r.id}">保存修改</button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-primary" data-pl-msave="${r.id}">保存修改</button>` : ""}
                 <button type="button" class="btn btn-sm btn-outline" data-pl-mcancel="1">收起</button>
-                <button type="button" class="btn btn-sm btn-danger" data-pl-delete="${r.id}">删除此笔</button>
+                ${canDelete ? `<button type="button" class="btn btn-sm btn-danger" data-pl-delete="${r.id}">删除此笔</button>` : ""}
               </div>
             </div>
           `;

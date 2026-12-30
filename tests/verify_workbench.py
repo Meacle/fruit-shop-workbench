@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -11,6 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import app.auth as auth_mod  # noqa: E402
+import app.database as db_mod  # noqa: E402
 from app.main import app  # noqa: E402
 
 FORBIDDEN_TERMS = (
@@ -40,6 +44,7 @@ def check_static_preflight_and_desensitization() -> None:
         ROOT / "static" / "js" / "views-bom.js",
         ROOT / "static" / "js" / "views-ops.js",
         ROOT / "static" / "js" / "views-snacks.js",
+        ROOT / "static" / "js" / "views-admin.js",
         ROOT / "static" / "js" / "charts.js",
         ROOT / "static" / "js" / "icons.js",
         ROOT / "static" / "js" / "api.js",
@@ -75,7 +80,41 @@ def assert_no_forbidden_in_text(label: str, text: str) -> None:
 def run_verification() -> None:
     check_static_preflight_and_desensitization()
 
-    with TestClient(app) as client:
+    orig_db_path = db_mod.DB_PATH
+    orig_backup_dir = db_mod.BACKUP_DIR
+    auth_mod.clear_rate_limits()
+
+    with tempfile.TemporaryDirectory(prefix="tata_wb_test_") as td_str:
+        td = Path(td_str)
+        test_db = td / "wb_copy.db"
+        test_backups = td / "backups"
+        test_backups.mkdir(parents=True, exist_ok=True)
+        if orig_db_path.exists():
+            src = sqlite3.connect(str(orig_db_path))
+            dst = sqlite3.connect(str(test_db))
+            src.backup(dst)
+            dst.close()
+            src.close()
+        db_mod.DB_PATH = test_db
+        db_mod.BACKUP_DIR = test_backups
+
+        try:
+            db_mod.init_schema(test_db)
+            with TestClient(app) as client:
+                client.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD})
+                client.post(
+                    "/api/auth/change-password",
+                    json={"old_password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD, "new_password": "TestAdmin#2026"},
+                )
+                _run_workbench_assertions(client)
+        finally:
+            db_mod.DB_PATH = orig_db_path
+            db_mod.BACKUP_DIR = orig_backup_dir
+            auth_mod.clear_rate_limits()
+
+
+def _run_workbench_assertions(client: TestClient) -> None:
+    if True:
         dash_resp = client.get("/api/dashboard")
         assert dash_resp.status_code == 200
         dash = dash_resp.json()

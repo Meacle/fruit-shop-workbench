@@ -1,8 +1,22 @@
 // Unified REST client & currency/number formatters
 
+let authHooks = {
+  onUnauthorized: null,
+  onPasswordChangeRequired: null,
+};
+
+export function setAuthHooks(hooks = {}) {
+  authHooks = {
+    onUnauthorized: typeof hooks.onUnauthorized === "function" ? hooks.onUnauthorized : null,
+    onPasswordChangeRequired:
+      typeof hooks.onPasswordChangeRequired === "function" ? hooks.onPasswordChangeRequired : null,
+  };
+}
+
 export async function apiRequest(path, options = {}) {
   const cfg = {
     method: options.method || "GET",
+    credentials: "same-origin",
     headers: { ...(options.headers || {}) },
   };
   if (options.body !== undefined) {
@@ -24,7 +38,25 @@ export async function apiRequest(path, options = {}) {
   }
   if (!resp.ok) {
     const msg = payload?.detail || payload?.message || `请求失败 (HTTP ${resp.status})`;
-    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
+    const errText = typeof msg === "string" ? msg : JSON.stringify(msg);
+    if (
+      resp.status === 401 &&
+      !path.startsWith("/api/auth/login") &&
+      !path.startsWith("/api/auth/status") &&
+      !options.skipAuthRedirect
+    ) {
+      authHooks.onUnauthorized?.(errText);
+    } else if (
+      resp.status === 403 &&
+      payload?.code === "PASSWORD_CHANGE_REQUIRED" &&
+      !options.skipAuthRedirect
+    ) {
+      authHooks.onPasswordChangeRequired?.(errText);
+    }
+    const err = new Error(errText);
+    err.status = resp.status;
+    err.code = payload?.code || "";
+    throw err;
   }
   return payload;
 }

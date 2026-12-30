@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+import app.auth as auth_mod  # noqa: E402
 import app.database as db_mod  # noqa: E402
 from app.main import app  # noqa: E402
 from app.purchase_ledger import HEADERS, import_purchase_backup_records  # noqa: E402
@@ -159,6 +160,14 @@ def run_tests() -> None:
             )
 
             with TestClient(app) as client:
+                auth_mod.clear_rate_limits()
+                r_login = client.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD})
+                assert r_login.status_code == 200, r_login.text
+                r_cp = client.post(
+                    "/api/auth/change-password",
+                    json={"old_password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD, "new_password": "TestAdmin#2026"},
+                )
+                assert r_cp.status_code == 200, r_cp.text
                 # 3. 首页启动页已移除 & 模块已注册
                 idx_resp = client.get("/")
                 assert idx_resp.status_code == 200
@@ -266,7 +275,7 @@ def run_tests() -> None:
 
                 # 6. 热更新状态/配置与 ZIP 覆盖防丢库保护测试
                 st_resp = client.get("/api/system/update/status")
-                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "3.0.0"
+                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "3.1.0"
                 cfg_resp = client.put(
                     "/api/system/update/config",
                     json={"update_repo_url": "https://github.com/Meacle/fruit-shop-workbench", "update_branch": "main", "update_proxy": ""},

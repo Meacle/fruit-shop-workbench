@@ -146,6 +146,7 @@ def list_snack_overview(
             "yellow_days": yellow_days,
             "red_days": red_days,
         },
+        "miniprogram_default_image_url": str(settings.get("miniprogram_default_image_url") or ""),
         "summary": {
             "total_skus": len(products),
             "total_stock_qty": round(total_stock_qty, 2),

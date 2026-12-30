@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js";
-import { icon } from "/static/js/icons.js";
-import { closeModal, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
+import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.1.0";
 
 /* =========================================================================
  * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
@@ -14,6 +14,7 @@ export async function renderSettlementView() {
     apiRequest("/api/settlements?limit=30"),
   ]);
 
+  const canEdit = hasPerm("settlement:edit");
   let currentOrderReport = preview.order_report || null;
   let currentSalesReport = preview.sales_report || null;
   let currentCostSource = preview.cost_source || "manual";
@@ -50,12 +51,12 @@ export async function renderSettlementView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button type="button" id="st-import-orders-btn" class="btn btn-sm btn-outline">
+          <button type="button" id="st-import-orders-btn" class="btn btn-sm btn-outline ${canEdit ? "" : "hidden"}">
             ${icon("upload", 14)}
             <span>导入小程序订单表</span>
           </button>
           <input id="st-orders-file" type="file" accept=".xls,.xlsx,.csv" class="hidden" />
-          <button type="button" id="st-import-sales-btn" class="btn btn-sm btn-primary">
+          <button type="button" id="st-import-sales-btn" class="btn btn-sm btn-primary ${canEdit ? "" : "hidden"}">
             ${icon("upload", 14)}
             <span>导入小程序日销表算成本</span>
           </button>
@@ -113,7 +114,7 @@ export async function renderSettlementView() {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div class="field-group">
               <label class="field-label" for="st-operator">打烊核对人</label>
-              <input id="st-operator" type="text" class="field-input" value="${escapeHtml(preview.operator || "店长")}" />
+              <input id="st-operator" type="text" class="field-input" value="${escapeHtml(preview.operator || state.user?.display_name || "店长")}" />
             </div>
             <div class="field-group">
               <label class="field-label" for="st-note">备注</label>
@@ -123,7 +124,7 @@ export async function renderSettlementView() {
 
           <p id="st-submit-err" class="field-error hidden"></p>
 
-          <button type="submit" id="st-submit-btn" class="btn btn-primary w-full justify-center h-10 text-sm">
+          <button type="submit" id="st-submit-btn" class="btn btn-primary w-full justify-center h-10 text-sm ${canEdit ? "" : "hidden"}">
             ${icon("check", 16)}
             <span>确认无误，保存当日打烊对账单</span>
           </button>
@@ -268,8 +269,8 @@ export async function renderSettlementView() {
         <td class="text-right num">${fmtMoney(it.sales_amount)}</td>
         <td class="text-right">
           <div class="inline-flex items-center gap-1">
-            <input type="number" step="0.01" min="0" class="pl-inline-input num text-right" style="width: 78px;" data-sc-cost="${idx}" value="${Number(it.unit_cost || 0).toFixed(2)}" />
-            <button type="button" class="btn btn-sm btn-outline" data-sc-save="${idx}">记住</button>
+            <input type="number" step="0.01" min="0" class="pl-inline-input num text-right" style="width: 78px;" data-sc-cost="${idx}" value="${Number(it.unit_cost || 0).toFixed(2)}" ${canEdit ? "" : "disabled"} />
+            ${canEdit ? `<button type="button" class="btn btn-sm btn-outline" data-sc-save="${idx}">记住</button>` : ""}
           </div>
         </td>
         <td class="text-right num font-bold">${fmtMoney(it.line_cost)}</td>
@@ -425,7 +426,19 @@ export async function renderOperationsView() {
   const root = document.getElementById("view-root");
   if (!root) return;
 
+  const canInv = hasPerm("inventory:view");
+  const canPnl = hasPerm("pnl:view");
+  if (!canInv && !canPnl) {
+    root.innerHTML = `<section class="panel p-8 text-center text-xs" style="color: var(--ink-muted);">当前账号无权查看鲜度报损或月度损益表</section>`;
+    return;
+  }
+
   if (state.opsTab === "pricing") {
+    state.opsTab = canInv ? "inventory" : "pnl";
+  }
+  if (state.opsTab === "inventory" && !canInv && canPnl) {
+    state.opsTab = "pnl";
+  } else if (state.opsTab === "pnl" && !canPnl && canInv) {
     state.opsTab = "inventory";
   }
 
@@ -439,8 +452,8 @@ export async function renderOperationsView() {
           </p>
         </div>
         <div class="seg-bar" role="tablist">
-          <button type="button" class="seg-tab ${state.opsTab === "inventory" ? "active" : ""}" data-ops-tab="inventory">1. 水果批次与临期报损</button>
-          <button type="button" class="seg-tab ${state.opsTab === "pnl" ? "active" : ""}" data-ops-tab="pnl">2. 月度经营损益表 (P&L)</button>
+          ${canInv ? `<button type="button" class="seg-tab ${state.opsTab === "inventory" ? "active" : ""}" data-ops-tab="inventory">1. 水果批次与临期报损</button>` : ""}
+          ${canPnl ? `<button type="button" class="seg-tab ${state.opsTab === "pnl" ? "active" : ""}" data-ops-tab="pnl">2. 月度经营损益表 (P&L)</button>` : ""}
         </div>
       </div>
       <div id="ops-subview-slot"></div>
@@ -748,6 +761,7 @@ async function renderInventorySubView(slot) {
     status: state.inventoryFilter.status,
     category: state.inventoryFilter.category,
   });
+  const canInvEdit = hasPerm("inventory:edit");
   const data = await apiRequest(`/api/inventory/batches?${q.toString()}`);
 
   const clearanceRows = data.expiring_clearance.length
@@ -767,14 +781,18 @@ async function renderInventorySubView(slot) {
           <td class="text-right num font-semibold">${fmtMoney(b.estimated_value)}</td>
           <td class="text-xs font-medium" style="color: var(--amber-ink);">${escapeHtml(b.advice)}</td>
           <td class="text-right">
-            <div class="inline-flex gap-1.5">
-              <button type="button" class="btn btn-sm btn-emerald" data-clear-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bunit="${escapeHtml(b.unit)}">
-                切果盘/售罄
-              </button>
-              <button type="button" class="btn btn-sm btn-danger" data-shrink-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bcost="${b.unit_cost}" data-bunit="${escapeHtml(b.unit)}">
-                烂果报损
-              </button>
-            </div>
+            ${
+              canInvEdit
+                ? `<div class="inline-flex gap-1.5">
+                    <button type="button" class="btn btn-sm btn-emerald" data-clear-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bunit="${escapeHtml(b.unit)}">
+                      切果盘/售罄
+                    </button>
+                    <button type="button" class="btn btn-sm btn-danger" data-shrink-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bcost="${b.unit_cost}" data-bunit="${escapeHtml(b.unit)}">
+                      烂果报损
+                    </button>
+                  </div>`
+                : `<span class="text-xs" style="color: var(--ink-muted);">只读</span>`
+            }
           </td>
         </tr>`
         )
@@ -805,10 +823,12 @@ async function renderInventorySubView(slot) {
               <td class="text-right">
                 ${
                   b.status === "ACTIVE" && b.remaining_qty > 0.001
-                    ? `<div class="inline-flex gap-1.5">
-                        <button type="button" class="btn btn-sm btn-outline" data-clear-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bunit="${escapeHtml(b.unit)}">核销出清</button>
-                        <button type="button" class="btn btn-sm btn-danger" data-shrink-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bcost="${b.unit_cost}" data-bunit="${escapeHtml(b.unit)}">烂果报损</button>
-                      </div>`
+                    ? canInvEdit
+                      ? `<div class="inline-flex gap-1.5">
+                          <button type="button" class="btn btn-sm btn-outline" data-clear-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bunit="${escapeHtml(b.unit)}">核销出清</button>
+                          <button type="button" class="btn btn-sm btn-danger" data-shrink-batch="${b.id}" data-bname="${escapeHtml(b.item_name)}" data-brem="${b.remaining_qty}" data-bcost="${b.unit_cost}" data-bunit="${escapeHtml(b.unit)}">烂果报损</button>
+                        </div>`
+                      : `<span class="text-xs" style="color: var(--ink-muted);">只读</span>`
                     : `<span class="text-xs" style="color: var(--ink-muted);">已清零</span>`
                 }
               </td>
@@ -863,7 +883,7 @@ async function renderInventorySubView(slot) {
       </div>
 
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-        <form id="new-batch-form" class="panel p-5 xl:col-span-4 flex flex-col gap-3.5">
+        <form id="new-batch-form" class="panel p-5 xl:col-span-4 flex flex-col gap-3.5 ${canInvEdit ? "" : "hidden"}">
           <h3 class="text-base font-bold m-0 pb-2 border-b" style="border-color: var(--border-subtle);">录入新进货批次</h3>
 
           <div class="field-group">
@@ -925,7 +945,7 @@ async function renderInventorySubView(slot) {
           </button>
         </form>
 
-        <div class="panel xl:col-span-8 overflow-hidden">
+        <div class="panel ${canInvEdit ? "xl:col-span-8" : "xl:col-span-12"} overflow-hidden">
           <div class="p-4 border-b flex flex-wrap items-center justify-between gap-3" style="border-color: var(--border-subtle);">
             <h3 class="text-sm font-bold m-0">进货批次与剩余库存台账</h3>
             <div class="flex items-center gap-2">
@@ -1169,6 +1189,8 @@ function openClearBatchModal({ batchId, itemName, remainingQty, unit }) {
 
 /* -------------------- 5.3 月度经营损益表 (P&L - De-sensitized) -------------------- */
 async function renderPnlSubView(slot) {
+  const canPnlEdit = hasPerm("pnl:edit");
+  const canPnlExport = hasPerm("pnl:export");
   const pnl = await apiRequest(`/api/pnl?month=${encodeURIComponent(state.pnlMonth)}`);
   const exp = pnl.expenses;
   const isProfit = pnl.net_profit >= 0;
@@ -1182,10 +1204,7 @@ async function renderPnlSubView(slot) {
           <input id="pnl-month-inp" type="month" class="field-input num font-semibold" value="${escapeHtml(pnl.month)}" />
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <a href="/api/pnl/export-csv?month=${encodeURIComponent(pnl.month)}" class="btn btn-outline no-underline">
-            ${icon("download", 15)}
-            <span>导出月度损益 CSV</span>
-          </a>
+          ${canPnlExport ? `<a href="/api/pnl/export-csv?month=${encodeURIComponent(pnl.month)}" class="btn btn-outline no-underline">${icon("download", 15)}<span>导出月度损益 CSV</span></a>` : ""}
           <button type="button" id="pnl-print-btn" class="btn btn-primary">
             ${icon("printer", 15)}
             <span>打印月度损益报表</span>
@@ -1195,7 +1214,7 @@ async function renderPnlSubView(slot) {
 
       <!-- Asymmetric 5/7 Grid -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <form id="pnl-exp-form" class="panel p-6 xl:col-span-5 flex flex-col gap-3.5 no-print">
+        <form id="pnl-exp-form" class="panel p-6 xl:col-span-5 flex flex-col gap-3.5 no-print ${canPnlEdit ? "" : "hidden"}">
           <div class="pb-2.5 border-b flex items-center justify-between" style="border-color: var(--border-subtle);">
             <h3 class="text-base font-bold m-0">${escapeHtml(pnl.month)} 固定开支核定</h3>
             <span class="text-xs num" style="color: var(--ink-muted);">门店月度固定费用</span>
@@ -1252,7 +1271,7 @@ async function renderPnlSubView(slot) {
         </form>
 
         <!-- Right: Printable Monthly Operating P&L Statement -->
-        <div class="xl:col-span-7 flex flex-col gap-5">
+        <div class="${canPnlEdit ? "xl:col-span-7" : "xl:col-span-12"} flex flex-col gap-5">
           <div class="panel p-6 flex flex-col gap-4">
             <div class="flex flex-wrap items-baseline justify-between gap-2 pb-3 border-b" style="border-color: var(--border-subtle);">
               <div>
@@ -1376,13 +1395,15 @@ export async function renderSettingsView() {
   const root = document.getElementById("view-root");
   if (!root) return;
 
+  const canCfgEdit = hasPerm("settings:edit");
+  const canCfgBackup = hasPerm("settings:backup");
   const [data, updStatus] = await Promise.all([
     apiRequest("/api/settings"),
     apiRequest("/api/system/update/status").catch(() => null),
   ]);
   const s = data.settings;
   const upd = updStatus || {
-    app_version: "2.1.0",
+    app_version: "3.1.0",
     is_git_repo: false,
     branch: s.update_branch || "main",
     local_commit_short: "未知",
@@ -1459,7 +1480,7 @@ export async function renderSettingsView() {
 
           <p id="cfg-err" class="field-error hidden"></p>
 
-          <div class="flex justify-end pt-2">
+          <div class="flex justify-end pt-2 ${canCfgEdit ? "" : "hidden"}">
             <button type="submit" class="btn btn-primary">保存门店基础参数</button>
           </div>
         </form>
@@ -1474,7 +1495,7 @@ export async function renderSettingsView() {
             <p class="text-xs m-0 leading-relaxed" style="color: var(--ink-secondary);">
               全店会员余额、打烊账单、果切配方与行情历史均保存于本地 <span class="num font-semibold">fruit_shop.db</span>。建议每周打烊后下载备份妥善留存。
             </p>
-            <div class="flex flex-wrap gap-2">
+            <div class="flex flex-wrap gap-2 ${canCfgBackup ? "" : "hidden"}">
               <a href="/api/system/backup-db" class="btn btn-primary no-underline">
                 ${icon("download", 15)}
                 <span>导出下载 fruit_shop.db</span>
@@ -1484,7 +1505,7 @@ export async function renderSettingsView() {
               </button>
             </div>
 
-            <div class="pt-3 border-t" style="border-color: var(--border-subtle);">
+            <div class="pt-3 border-t ${canCfgBackup ? "" : "hidden"}" style="border-color: var(--border-subtle);">
               <div class="field-group">
                 <label class="field-label" for="restore-db-file">从历史 .db 备份文件恢复账本（恢复前自动备份当前库）</label>
                 <div class="flex items-center gap-2">
@@ -1508,7 +1529,7 @@ export async function renderSettingsView() {
             </div>
           </div>
 
-          <div class="panel-redline p-6 flex flex-col gap-3.5">
+          <div class="panel-redline p-6 flex flex-col gap-3.5 ${canCfgBackup ? "" : "hidden"}">
             <div class="flex items-center justify-between">
               <h3 class="text-base font-bold m-0" style="color: var(--crimson-ink);">演示数据清空与正式启用</h3>
               <span class="badge ${s.is_demo_data ? "badge-amber" : "badge-emerald"}">
@@ -1569,7 +1590,7 @@ export async function renderSettingsView() {
             <label class="field-label" for="upd-proxy">可选代理 (直连超时时填写)</label>
             <input id="upd-proxy" type="text" autocomplete="off" class="field-input num" value="${escapeHtml(upd.update_proxy)}" placeholder="如 http://127.0.0.1:7897" />
           </div>
-          <div class="md:col-span-2">
+          <div class="md:col-span-2 ${canCfgEdit ? "" : "hidden"}">
             <button type="submit" class="btn btn-outline w-full justify-center">保存更新配置</button>
           </div>
         </form>
@@ -1584,7 +1605,7 @@ export async function renderSettingsView() {
               ${icon("refresh", 15)}
               <span>检查新版本</span>
             </button>
-            <button type="button" id="btn-upd-apply" class="btn btn-primary">
+            <button type="button" id="btn-upd-apply" class="btn btn-primary ${canCfgBackup ? "" : "hidden"}">
               ${icon("download", 15)}
               <span>一键热更新并重启</span>
             </button>

@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js";
-import { icon } from "/static/js/icons.js";
-import { closeModal, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.1.0";
+import { icon } from "/static/js/icons.js?v=3.1.0";
+import { closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=3.1.0";
 
 /* =========================================================================
  * UNIFIED MODULE: 商品定价中心 (果切多拼 BOM + 整果 / 礼盒双口径定价)
@@ -187,10 +187,12 @@ export async function renderPricingCenterView() {
 
 /* -------------------- 1. 果切定价 (多拼 BOM) -------------------- */
 async function renderFruitCutSubView(slot) {
+  const canEdit = hasPerm("pricing:edit");
+  const canDelete = hasPerm("pricing:delete");
   const [recipeRes, marketRes, purchaseRes, lossRes] = await Promise.all([
     apiRequest("/api/fruit-cut/recipes"),
-    apiRequest("/api/market/prices"),
-    apiRequest("/api/fruit-cut/purchase-prices"),
+    apiRequest("/api/market/prices").catch(() => ({ items: [] })),
+    apiRequest("/api/fruit-cut/purchase-prices").catch(() => ({ items: [] })),
     apiRequest("/api/fruit-cut/loss-presets"),
   ]);
 
@@ -368,7 +370,7 @@ async function renderFruitCutSubView(slot) {
                 <label class="field-label" for="bom-note">配方备注 (选填)</label>
                 <input id="bom-note" type="text" class="field-input" value="${escapeHtml(draft.note || "")}" placeholder="例如：草莓切半摆面层，蓝莓点缀" />
               </div>
-              <div class="flex items-end gap-2 pt-5">
+              <div class="flex items-end gap-2 pt-5 ${canEdit ? "" : "hidden"}">
                 ${
                   draft.id
                     ? `<button type="button" id="bom-save-update" class="btn btn-primary">${icon("save", 15)}<span>保存修改</span></button>
@@ -450,8 +452,8 @@ async function renderFruitCutSubView(slot) {
                 <div class="text-xs mt-1 truncate" style="color: var(--ink-muted);">${tagFruits}</div>
               </div>
               <div class="inline-flex gap-1 shrink-0">
-                <button type="button" class="btn btn-sm btn-outline" data-load-recipe="${r.id}">修改</button>
-                <button type="button" class="btn btn-sm btn-danger" data-del-recipe="${r.id}" data-rname="${escapeHtml(r.name)}" title="删除配方">删除</button>
+                <button type="button" class="btn btn-sm btn-outline" data-load-recipe="${r.id}">${canEdit ? "修改" : "查看"}</button>
+                ${canDelete ? `<button type="button" class="btn btn-sm btn-danger" data-del-recipe="${r.id}" data-rname="${escapeHtml(r.name)}" title="删除配方">删除</button>` : ""}
               </div>
             </div>
             <div class="grid grid-cols-3 gap-2 mt-3 text-xs">
@@ -861,7 +863,7 @@ async function renderFruitCutSubView(slot) {
         </div>
         <div class="flex justify-end gap-2">
           <button type="button" id="lc-cancel" class="btn btn-outline">取消</button>
-          <button type="button" id="lc-save" class="btn btn-primary">记忆损耗率并应用到同名原料</button>
+          <button type="button" id="lc-save" class="btn btn-primary ${canEdit ? "" : "hidden"}">记忆损耗率并应用到同名原料</button>
         </div>
       </div>
       `,
@@ -1008,7 +1010,10 @@ async function renderFruitCutSubView(slot) {
 async function renderRetailPricingSubView(slot) {
   const isBulk = state.pricingMode === "bulk_fruit";
   const [market, purchaseRes] = isBulk
-    ? await Promise.all([apiRequest("/api/market/prices"), apiRequest("/api/fruit-cut/purchase-prices")])
+    ? await Promise.all([
+        apiRequest("/api/market/prices").catch(() => ({ items: [] })),
+        apiRequest("/api/fruit-cut/purchase-prices").catch(() => ({ items: [] })),
+      ])
     : [{ items: [] }, { items: [] }];
 
   const curState = isBulk ? state.pricingBulk : state.pricingSnack;
