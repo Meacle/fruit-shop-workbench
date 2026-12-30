@@ -18,6 +18,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "elec_unit_price": 0.70,
     "default_rent": 833.00,
     "is_demo_data": True,
+    "update_repo_url": "https://github.com/Meacle/fruit-shop-workbench",
+    "update_branch": "main",
+    "update_proxy": "",
 }
 
 SCHEMA_SQL = """
@@ -150,6 +153,25 @@ CREATE TABLE IF NOT EXISTS fruit_cut_recipe_items (
     process_loss_pct REAL NOT NULL DEFAULT 15.0 CHECK(process_loss_pct >= 0 AND process_loss_pct < 95)
 );
 
+CREATE TABLE IF NOT EXISTS purchase_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    purchase_date TEXT NOT NULL,
+    supplier TEXT NOT NULL,
+    food_name TEXT NOT NULL,
+    variety TEXT NOT NULL DEFAULT '',
+    spec TEXT NOT NULL DEFAULT '斤',
+    quantity REAL NOT NULL DEFAULT 0,
+    unit_price REAL NOT NULL DEFAULT 0,
+    freight REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0,
+    prod_date TEXT NOT NULL DEFAULT '',
+    shelf_life TEXT NOT NULL DEFAULT '',
+    receipt_no TEXT NOT NULL DEFAULT '',
+    supplier_contact TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_market_date ON market_prices(price_date DESC, name);
 CREATE INDEX IF NOT EXISTS idx_market_name ON market_prices(name, price_date ASC);
 CREATE INDEX IF NOT EXISTS idx_member_tx_date ON member_transactions(tx_date DESC, tx_type);
@@ -157,6 +179,9 @@ CREATE INDEX IF NOT EXISTS idx_member_tx_member ON member_transactions(member_id
 CREATE INDEX IF NOT EXISTS idx_batches_expiry ON inventory_batches(status, expiry_date ASC);
 CREATE INDEX IF NOT EXISTS idx_shrinkage_date ON shrinkage_records(loss_date DESC);
 CREATE INDEX IF NOT EXISTS idx_bom_items_recipe ON fruit_cut_recipe_items(recipe_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_ledger_date ON purchase_ledger(purchase_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_purchase_ledger_supplier ON purchase_ledger(supplier);
+CREATE INDEX IF NOT EXISTS idx_purchase_ledger_food ON purchase_ledger(food_name);
 """
 
 
@@ -164,8 +189,9 @@ def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
-def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), timeout=15.0)
+def connect_db(db_path: Path | None = None) -> sqlite3.Connection:
+    target_db = db_path if db_path is not None else DB_PATH
+    conn = sqlite3.connect(str(target_db), timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
@@ -174,7 +200,7 @@ def connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
 
 
 @contextmanager
-def get_db(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
+def get_db(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     conn = connect_db(db_path)
     try:
         yield conn
@@ -244,9 +270,10 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE member_transactions SET note = ? WHERE id = ?", (clean, t["id"]))
 
 
-def init_schema(db_path: Path = DB_PATH) -> None:
+def init_schema(db_path: Path | None = None) -> None:
+    target_db = db_path if db_path is not None else DB_PATH
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    with get_db(db_path) as conn:
+    with get_db(target_db) as conn:
         conn.executescript(SCHEMA_SQL)
         ts = now_str()
         for key, val in DEFAULT_SETTINGS.items():
@@ -286,15 +313,16 @@ def update_settings(conn: sqlite3.Connection, updates: dict[str, Any]) -> dict[s
     return get_settings(conn)
 
 
-def create_db_backup(tag: str = "manual", db_path: Path = DB_PATH) -> Path:
+def create_db_backup(tag: str = "manual", db_path: Path | None = None) -> Path:
     """使用 SQLite 原生在线备份 API 生成单文件一致性快照（兼容 WAL 模式）。"""
+    target_db = db_path if db_path is not None else DB_PATH
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_tag = "".join(c for c in tag if c.isalnum() or c in ("-", "_")) or "backup"
     target = BACKUP_DIR / f"fruit_shop_{safe_tag}_{stamp}.db"
-    if not db_path.exists():
-        init_schema(db_path)
-    src = sqlite3.connect(str(db_path))
+    if not target_db.exists():
+        init_schema(target_db)
+    src = sqlite3.connect(str(target_db))
     dst = sqlite3.connect(str(target))
     try:
         src.backup(dst)
@@ -310,8 +338,9 @@ def create_db_backup(tag: str = "manual", db_path: Path = DB_PATH) -> Path:
     return target
 
 
-def restore_db_from_file(uploaded_path: Path, db_path: Path = DB_PATH) -> None:
+def restore_db_from_file(uploaded_path: Path, db_path: Path | None = None) -> None:
     """校验上传的 SQLite 文件完整性并在恢复前自动备份当前库。"""
+    target_db = db_path if db_path is not None else DB_PATH
     check_conn = sqlite3.connect(str(uploaded_path))
     try:
         res = check_conn.execute("PRAGMA integrity_check;").fetchone()
@@ -327,15 +356,15 @@ def restore_db_from_file(uploaded_path: Path, db_path: Path = DB_PATH) -> None:
     finally:
         check_conn.close()
 
-    if db_path.exists():
-        create_db_backup(tag="pre_restore", db_path=db_path)
+    if target_db.exists():
+        create_db_backup(tag="pre_restore", db_path=target_db)
 
     src = sqlite3.connect(str(uploaded_path))
-    dst = sqlite3.connect(str(db_path))
+    dst = sqlite3.connect(str(target_db))
     try:
         src.backup(dst)
     finally:
         dst.close()
         src.close()
     uploaded_path.unlink(missing_ok=True)
-    init_schema(db_path)
+    init_schema(target_db)

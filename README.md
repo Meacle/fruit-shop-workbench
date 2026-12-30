@@ -5,6 +5,15 @@
 
 ---
 
+## 更新日志（v2.1.0）
+
+1. **融合「食品进货台账」为内置一级模块**：在 `fruit_shop.db` 中新增独立 `purchase_ledger` 表（保留全部原有表与数据）；支持 13 列纯文本极速录单、数量/单价/运费/金额双向自动计算与抹零实付精度保护、桌面端行内编辑与窄屏卡片流、横向 A4 标准 13 列 `.xlsx` 导出（`openpyxl`），以及旧台账 JSON 备份幂等导入；已剥离旧版口令弹窗、token、云端轮询及外网 CDN。
+2. **新增应用内在线热更新与自动重启**：在【门店设置与备份】新增「版本管理与在线热更新」面板，支持配置 GitHub 仓库/分支/代理、检查新版本、更新前自动备份 `fruit_shop.db`、Git 快进与 ZIP 覆盖双模式（严格保护本地数据库、`backups/` 与 `venv/`）、自动同步依赖并触发服务重启刷新；同时为 `/`、`/static/js/*`、`/static/css/*` 添加 `Cache-Control: no-cache`，并支持 `DEV_RELOAD=1` 开发热重载。
+3. **移除冗余启动页**：删除 `static/js/splash.js` 与 `#splash-root`，打开即直达综合看板，左上角品牌图标点击返回综合看板。
+4. **新增 macOS / Linux 支持与 Python 3.9 兼容**：新增可执行脚本 `start.sh`（自动检测 Python、创建 `venv`、同步依赖并支持热更新重启循环）；在 `requirements.txt` 增加仅对 Python < 3.10 生效的 `eval-type-backport>=0.2.0`。
+
+---
+
 ## 一、 项目简介与核心痛点解决
 
 针对采用 **“安卓平板 + 支付宝碰一碰 / 微信收款二维码（无 SKU 级扫码枪）”** 收银模式的精品水果店，本系统重点解决日常经营中的四大顽疾：
@@ -26,14 +35,15 @@
 | 数据存储 | SQLite3 (WAL 模式) | 单文件 `fruit_shop.db` 本地存储，支持在线原子备份与校验恢复 |
 | 行情采集 | `httpx` + `BeautifulSoup4` | 模拟微信浏览器 UA 抓取凌家塘果品区接口，支持 CSV/模拟兜底 |
 | 前端界面 | 原生模块化 ES6 + 本地化 Tailwind CSS + Chart.js 4 | 零 Node.js 运行时依赖、100% 离线可用，1440px+ 桌面端优先 |
-| 启动动效 | CSS 流体物理动效 + HTML5 Canvas (60fps) | Bento Grid 交互启动页，离开即彻底销毁动画循环，不拖慢业务页 |
+| Excel 导出 | `openpyxl` | 食品进货台账 13 列横向 A4 标准排版导出 |
 
 ### 项目目录结构
 
 ```text
 fruit-shop-workbench/
-├── start.bat                  # Windows 双击一键启动脚本（自动环境检查、拉起服务并打开浏览器）
-├── requirements.txt           # Python 依赖清单 (fastapi, uvicorn, httpx, beautifulsoup4, python-multipart)
+├── start.bat                  # Windows 双击一键启动脚本（含热更新自动重启循环）
+├── start.sh                   # macOS / Linux 一键启动脚本（含热更新自动重启循环）
+├── requirements.txt           # Python 依赖清单 (fastapi, uvicorn, httpx, beautifulsoup4, python-multipart, openpyxl)
 ├── .gitignore                 # 严格忽略本地 *.db 数据库、backups/、venv/ 与缓存文件
 ├── README.md                  # 完整项目说明与图文操作手册
 ├── docs/
@@ -43,18 +53,22 @@ fruit-shop-workbench/
 │   ├── main.py                # FastAPI 入口、静态资源挂载与全模块 REST API
 │   ├── database.py            # SQLite 表结构定义、增量迁移、在线原子备份与恢复
 │   ├── ledger.py              # 核销制营收引擎、65% 备付金红线、打烊剥离、果切 BOM 与月度 P&L 核算
+│   ├── purchase_ledger.py     # 食品进货台账校验、筛选、13 列 Excel 导出与 JSON 备份幂等导入
+│   ├── updater.py             # 应用内在线热更新（检查、自动备份、Git 快进 / ZIP 覆盖与重启）
 │   ├── scraper.py             # 凌家塘市场果品行情爬虫、去重归并、模拟行情与 CSV 导入解析
 │   └── seed.py                # 首次启动自动生成的门店演示种子数据与一键清空正式启用逻辑
+├── scripts/
+│   └── import_purchase_backup.py  # 旧台账 JSON 备份一次性幂等导入脚本
 ├── static/
 │   ├── index.html             # 桌面端主框架（左侧 260px 固定导航 + 右侧宽屏工作区）
 │   ├── css/workbench.css      # TATA 暖柑橘橙 + 陶土红设计系统、tabular-nums 数字排版与暗色/打印样式
 │   ├── js/
-│   │   ├── app.js             # 应用入口、路由分发与启动页控制
-│   │   ├── splash.js          # Bento 交互启动页（剥橘子、撕零食包装、Canvas 水果忍者切水果）
+│   │   ├── app.js             # 应用入口与 8 模块路由分发
 │   │   ├── state.js           # 全局状态管理、弹窗/提示与侧边栏预警角标同步
 │   │   ├── views-core.js      # 综合看板、凌家塘每日行情、会员充卡与核销账本
+│   │   ├── views-purchase.js  # 独立模块：食品进货台账（双向算价、行内编辑、导出与导入）
 │   │   ├── views-bom.js       # 独立模块：果切成本核算 (多果品 BOM 与配方库)
-│   │   ├── views-ops.js       # 每日打烊一键对账、动态毛利定价器、临期报损、月度损益表与门店设置
+│   │   ├── views-ops.js       # 每日打烊一键对账、动态毛利定价器、临期报损、月度损益表与门店设置/热更新
 │   │   ├── charts.js          # Chart.js 14天趋势双折线图、每日报损柱状图与单品历史比价曲线
 │   │   ├── api.js             # 统一 REST 客户端与人民币金额格式化
 │   │   └── icons.js           # 统一 1.75px 线宽几何矢量图标库
@@ -62,7 +76,8 @@ fruit-shop-workbench/
 │       ├── tailwind.js        # 离线化 Tailwind 运行时
 │       └── chart.umd.min.js   # 离线化 Chart.js 4
 └── tests/
-    └── verify_workbench.py    # 凌家塘抓取、BOM 算价、打烊防呆与静态去敏全链路校验脚本
+    ├── verify_workbench.py       # 凌家塘抓取、BOM 算价、打烊防呆与静态去敏全链路校验脚本
+    └── verify_purchase_ledger.py # 进货台账迁移、导入、Excel 格式、抹零精度保护与热更新校验脚本
 ```
 
 > **本地数据隔离说明**：`fruit_shop.db` 与 `backups/` 仅在本机运行时自动生成，已被 `.gitignore` 严格忽略，不会随代码仓库上传。新环境拉取代码首次启动后，系统将自动初始化库表并写入完整演示种子数据。
@@ -81,7 +96,14 @@ fruit-shop-workbench/
 2. 双击根目录下的 **`start.bat`**。
 3. 首次运行会自动检查 Python 环境与依赖（优先清华镜像，超时自动回退官方源），随后启动服务并自动打开浏览器访问 **`http://127.0.0.1:8088`**。
 
-### 3. 方式二：命令行手动启动
+### 3. 方式二：macOS / Linux 一键启动
+```bash
+chmod +x start.sh
+./start.sh
+```
+如需指定端口或禁止自动打开浏览器，可使用 `PORT=8090 ./start.sh`、`NO_OPEN_BROWSER=1 ./start.sh`；开发调试如需代码自动热重载，可使用 `DEV_RELOAD=1 ./start.sh`。
+
+### 4. 方式三：命令行手动启动
 ```powershell
 # 1. 安装 Python 依赖
 pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
@@ -91,21 +113,15 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8088
 ```
 打开浏览器访问：`http://127.0.0.1:8088`。
 
-### 4. 正式启用清空演示数据
+### 5. 正式启用清空演示数据
 首次启动自带完整的常州精品水果店演示数据（会员储值、13 日打烊账单、临期批次、3 款果切配方与行情缓存），方便直接体验。正式营业前，进入左侧 **【门店设置与备份】**，点击 **【清空演示数据，正式启用】** 即可切换为零余额正式账本（清空前自动备份至 `backups/`）。
 
 ---
 
 ## 四、 全功能与分步操作手册
 
-### 1. TATA 交互启动页（Bento Grid 动效体验）
-首次打开工作台将呈现 TATA 暖柑橘橙、柠檬黄与陶土棕配色的 Bento Grid 全屏交互启动页：
-- **剥橘子交互卡片（左上）**：鼠标悬停或点击大柑橘，橘皮四瓣顺滑卷曲剥开露出饱满橘瓣并伴随果汁微粒效果。
-- **撕零食包装卡片（右上）**：鼠标悬停或横向划过包装袋，顶部封条沿锯齿虚线撕开，冻干鲜果脆片弹跳上浮。
-- **水果忍者切水果交互区（右下）**：搭载 60fps HTML5 Canvas 物理引擎，按住鼠标或快速划过即可挥出暖金刀光，将西瓜、柑橘、草莓、奇异果沿精确刀角一分为二并伴随果汁飞溅，松手 2 秒后平滑复位。
-- **快速进入与跳过**：点击中央陶土棕卡片的 **【进入工作台】** 立即进入主看板；勾选 **【今日跳过启动页】** 后当天刷新不再弹出；进入工作台后点击左上角 **TATA 图标** 可随时返回。
-
-![TATA 交互启动页](docs/screenshots/01_splash_screen.png)
+### 1. 直达综合看板（已移除启动页）
+自 v2.1.0 起，已移除冗余的交互启动页，打开工作台即直达 **综合看板**；点击左上角 **TATA 品牌图标** 可随时返回综合看板。
 
 ---
 
@@ -218,4 +234,5 @@ $$\text{当日真实总营收} = \text{当日真实散客营收} + \text{当日�
 
 ```powershell
 python tests/verify_workbench.py
+python tests/verify_purchase_ledger.py
 ```

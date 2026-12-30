@@ -35,7 +35,7 @@ def check_static_preflight_and_desensitization() -> None:
         ROOT / "static" / "css" / "workbench.css",
         ROOT / "static" / "js" / "app.js",
         ROOT / "static" / "js" / "state.js",
-        ROOT / "static" / "js" / "splash.js",
+        ROOT / "static" / "js" / "views-purchase.js",
         ROOT / "static" / "js" / "views-core.js",
         ROOT / "static" / "js" / "views-bom.js",
         ROOT / "static" / "js" / "views-ops.js",

@@ -1,9 +1,9 @@
 import { icon } from "/static/js/icons.js";
-import { shouldShowSplashOnBoot, showSplash } from "/static/js/splash.js";
 import { applyTheme, closeModal, navigateTo, state } from "/static/js/state.js";
 import { renderFruitCutBomView } from "/static/js/views-bom.js";
 import { renderDashboardView, renderMarketView, renderMembersView } from "/static/js/views-core.js";
 import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js";
+import { renderPurchaseLedgerView } from "/static/js/views-purchase.js";
 
 function hydrateStaticIcons() {
   document.querySelectorAll("[data-icon]").forEach((el) => {
@@ -15,10 +15,11 @@ async function initApp() {
   hydrateStaticIcons();
   applyTheme(state.theme);
 
-  // Register all 7 module renderers
+  // Register all 8 module renderers
   state.renderers = {
     dashboard: renderDashboardView,
     market: renderMarketView,
+    purchase: renderPurchaseLedgerView,
     fruitcut: renderFruitCutBomView,
     members: renderMembersView,
     settlement: renderSettlementView,
@@ -33,11 +34,9 @@ async function initApp() {
     });
   });
 
-  // Top-left TATA Brand Logo click -> return to Interactive Splash Screen anytime
+  // Top-left TATA Brand Logo click -> return to Dashboard
   document.getElementById("sidebar-logo-btn")?.addEventListener("click", () => {
-    showSplash({
-      marketDate: state.dashboardCache?.market_meta?.latest_date,
-    });
+    navigateTo("dashboard");
   });
 
   // Theme switch (re-renders active view so Chart.js adapts)
@@ -59,12 +58,6 @@ async function initApp() {
     }
   });
 
-  // Show interactive TATA Bento Splash Screen unless skipped for today
-  if (shouldShowSplashOnBoot()) {
-    showSplash({});
-  }
-
-  // Hydrate dashboard in the background so entering workbench is instantaneous
   await navigateTo("dashboard");
 }
 

@@ -21,6 +21,8 @@ dist/
 # Environment & OS metadata
 .env
 .env.*
+.restart_requested
+.update_commit
 .DS_Store
 Thumbs.db
 desktop.ini

@@ -645,247 +645,218 @@ body {
   animation: fadeSlideUp 0.26s var(--ease-fluid);
 }
 
-/* ==================== INTERACTIVE TATA BENTO SPLASH SCREEN ==================== */
-.splash-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  background: #f9f3e8;
-  color: #261b14;
-  overflow-y: auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px 28px;
-  transition: opacity 0.42s var(--ease-fluid), transform 0.42s var(--ease-fluid);
-}
-
-.splash-overlay::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0.032;
-  background-image: radial-gradient(#3c2415 0.75px, transparent 0.75px);
-  background-size: 16px 16px;
-  z-index: 0;
-}
-
-.splash-overlay.is-leaving {
-  opacity: 0;
-  transform: scale(1.022);
-  pointer-events: none;
-}
-
-.splash-bento {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  max-width: 1380px;
-  min-height: min(760px, calc(100dvh - 48px));
+/* ==================== PURCHASE LEDGER (pl-* scoped styles) ==================== */
+.pl-stats-row {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  grid-template-rows: 220px 270px 190px;
-  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
 }
 
-/* Double-Bezel Haptic Card Architecture (soft-skill) */
-.bezel-shell {
-  padding: 6px;
-  border-radius: 26px;
-  background: rgba(56, 33, 19, 0.055);
-  border: 1px solid rgba(56, 33, 19, 0.08);
+.pl-collapse-header {
+  width: 100%;
   display: flex;
-  animation: splashTileIn 0.65s var(--ease-fluid) backwards;
-  animation-delay: calc(var(--tile-idx, 0) * 65ms);
-}
-
-.bezel-core {
-  flex: 1;
-  border-radius: 20px;
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 22px 24px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 12px 28px -12px rgba(62, 34, 17, 0.14);
-}
-
-/* Tile Positions */
-.tile-orange { grid-column: 1 / span 4; grid-row: 1 / span 2; }
-.tile-lemon  { grid-column: 5 / span 4; grid-row: 1 / span 1; }
-.tile-snack  { grid-column: 9 / span 4; grid-row: 1 / span 1; }
-.tile-core   { grid-column: 5 / span 4; grid-row: 2 / span 2; }
-.tile-ninja  { grid-column: 9 / span 4; grid-row: 2 / span 2; }
-.tile-craft  { grid-column: 1 / span 4; grid-row: 3 / span 1; }
-
-/* Tile Surface Palettes */
-.core-orange { background: linear-gradient(155deg, #f5852f 0%, #e56318 100%); color: #fffaf3; cursor: pointer; }
-.core-lemon  { background: linear-gradient(150deg, #f8db6c 0%, #f1c63c 100%); color: #362512; }
-.core-snack  { background: linear-gradient(155deg, #f8e8d4 0%, #efd5b8 100%); color: #3d2415; cursor: pointer; }
-.core-terra  { background: linear-gradient(160deg, #98412b 0%, #7c311f 100%); color: #fff7ee; }
-.core-ninja  { background: linear-gradient(160deg, #2b1f19 0%, #1d1511 100%); color: #fdf5eb; padding: 0; }
-.core-ivory  { background: #ffffff; color: #2b2019; border: 1px solid rgba(56, 33, 19, 0.08); }
-
-/* Button-in-Button CTA (soft-skill) */
-.splash-cta {
-  display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 6px 6px 6px 22px;
-  border-radius: 999px;
-  background: #fff7ee;
-  color: #7c311f;
-  font-size: 0.94rem;
-  font-weight: 700;
+  gap: 12px;
+  padding: 14px 20px;
+  background: transparent;
+  color: var(--ink-primary);
   border: none;
   cursor: pointer;
-  box-shadow: 0 10px 24px -8px rgba(32, 12, 6, 0.45);
-  transition: transform 0.24s var(--ease-fluid), background-color 0.2s ease, box-shadow 0.24s var(--ease-fluid);
 }
 
-.splash-cta:hover {
-  transform: translateY(-2px);
-  background: #ffffff;
-  box-shadow: 0 14px 30px -8px rgba(32, 12, 6, 0.55);
+.pl-collapse-header:hover {
+  background: var(--bg-subtle);
 }
 
-.splash-cta:active {
-  transform: scale(0.98);
+.pl-entry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
 }
 
-.splash-cta-circle {
-  width: 36px;
-  height: 36px;
+.pl-span-2 {
+  grid-column: span 2 / span 2;
+}
+
+.pl-more-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.pl-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.pl-chip {
+  padding: 2px 9px;
   border-radius: 999px;
-  background: #e86a1e;
-  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.pl-chip:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.pl-chip.active {
+  background: var(--brand-orange-soft);
+  border-color: var(--brand-orange-border);
+  color: var(--brand-orange-hover);
+}
+
+.pl-mini-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--brand-orange-hover);
+  cursor: pointer;
+}
+
+.pl-mini-link:hover {
+  text-decoration: underline;
+}
+
+.pl-amount-tag {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  transition: transform 0.26s var(--ease-fluid), background-color 0.2s ease;
+  padding: 1px 7px;
+  border-radius: 6px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+  border: 1px solid var(--emerald-border);
 }
 
-.splash-cta:hover .splash-cta-circle {
-  transform: translateX(2px) scale(1.06);
-  background: #b6422c;
+.pl-amount-tag.manual {
+  background: var(--brand-orange-soft);
+  color: var(--brand-orange-hover);
+  border-color: var(--brand-orange-border);
 }
 
-/* Micro-Interaction 1: Peelable Tangerine Card */
-.peel-stage {
+.pl-amount-input {
+  border-color: var(--brand-orange-border);
+  background: var(--brand-orange-soft);
+  color: var(--brand-orange-hover);
+}
+
+.pl-export-wrap {
   position: relative;
-  width: 220px;
-  height: 220px;
-  margin: 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
 }
 
-.peel-flesh {
-  transition: transform 0.62s var(--ease-fluid);
-}
-
-.peel-petal {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  transition: transform 0.68s var(--ease-fluid), opacity 0.52s ease;
-}
-
-.peel-petal-tl { transform-origin: 60% 75%; }
-.peel-petal-tr { transform-origin: 40% 75%; }
-.peel-petal-bl { transform-origin: 65% 25%; }
-.peel-petal-br { transform-origin: 35% 25%; }
-
-.core-orange:hover .peel-flesh,
-.core-orange.is-peeled .peel-flesh {
-  transform: scale(1.07);
-}
-
-.core-orange:hover .peel-petal-tl,
-.core-orange.is-peeled .peel-petal-tl {
-  transform: translate(-24px, -16px) rotate(-36deg) scale(0.92);
-}
-
-.core-orange:hover .peel-petal-tr,
-.core-orange.is-peeled .peel-petal-tr {
-  transform: translate(24px, -16px) rotate(36deg) scale(0.92);
-}
-
-.core-orange:hover .peel-petal-bl,
-.core-orange.is-peeled .peel-petal-bl {
-  transform: translate(-20px, 22px) rotate(-26deg) scale(0.92);
-}
-
-.core-orange:hover .peel-petal-br,
-.core-orange.is-peeled .peel-petal-br {
-  transform: translate(20px, 22px) rotate(26deg) scale(0.92);
-}
-
-.juice-spark {
+.pl-export-menu {
   position: absolute;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #ffe07d;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(0, 0) scale(0.4);
-  transition: transform 0.65s var(--ease-fluid), opacity 0.5s ease;
-}
-
-.core-orange:hover .juice-spark,
-.core-orange.is-peeled .juice-spark {
-  opacity: 0.92;
-  transform: translate(var(--dx), var(--dy)) scale(1);
-}
-
-/* Micro-Interaction 2: Tear-Open Snack Pouch Card */
-.pouch-stage {
-  position: relative;
-  height: 120px;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 240px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-modal);
+  padding: 6px;
+  z-index: 30;
   display: flex;
-  align-items: flex-end;
-  justify-content: center;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.pouch-top-strip {
-  transform-box: fill-box;
-  transform-origin: left bottom;
-  transition: transform 0.65s var(--ease-fluid), opacity 0.5s ease;
-}
-
-.pouch-snack-bit {
-  transition: transform 0.62s var(--ease-fluid), opacity 0.45s ease;
-  opacity: 0.15;
-}
-
-.core-snack:hover .pouch-top-strip,
-.core-snack.is-torn .pouch-top-strip {
-  transform: translate(26px, -22px) rotate(-19deg);
-  opacity: 0.72;
-}
-
-.core-snack:hover .pouch-snack-bit,
-.core-snack.is-torn .pouch-snack-bit {
-  opacity: 1;
-  transform: translate(var(--sx, 0px), var(--sy, -26px)) rotate(var(--sr, 12deg));
-}
-
-/* Micro-Interaction 3: Fruit Ninja Canvas Stage */
-.ninja-canvas {
-  display: block;
+.pl-export-item {
   width: 100%;
-  height: 100%;
-  cursor: crosshair;
-  touch-action: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-primary);
+  border: none;
+  cursor: pointer;
+  font-size: 0.8rem;
 }
 
-@keyframes splashTileIn {
-  from { opacity: 0; transform: translateY(18px) scale(0.985); }
-  to   { opacity: 1; transform: translateY(0) scale(1); }
+.pl-export-item span {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.pl-export-item:hover {
+  background: var(--bg-subtle);
+}
+
+.pl-compact-input {
+  width: 140px;
+  padding: 6px 9px;
+}
+
+.pl-search-input {
+  width: 168px;
+  padding: 6px 10px;
+}
+
+.pl-table th,
+.pl-table td {
+  padding: 9px 10px;
+}
+
+.pl-inline-input {
+  width: 100%;
+  min-width: 78px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--brand-orange-border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 0.78rem;
+}
+
+.pl-desktop-only {
+  display: block;
+}
+
+.pl-mobile-only {
+  display: none;
+}
+
+.pl-mcard {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.pl-mcard.expanded {
+  border-color: var(--brand-orange-border);
+}
+
+.pl-mcard-summary {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  background: transparent;
+  color: var(--ink-primary);
+  border: none;
+  cursor: pointer;
+}
+
+.pl-mcard-edit {
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border-subtle);
 }
 
 @keyframes fadeSlideUp {
@@ -918,22 +889,24 @@ body {
   .main-stage {
     padding: 16px;
   }
-  .splash-bento {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto;
-    min-height: auto;
+  .pl-stats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .tile-orange,
-  .tile-lemon,
-  .tile-snack,
-  .tile-core,
-  .tile-ninja,
-  .tile-craft {
-    grid-column: 1 / -1;
-    grid-row: auto;
+  .pl-entry-grid,
+  .pl-more-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .tile-ninja {
-    min-height: 300px;
+  .pl-span-2 {
+    grid-column: span 2 / span 2;
+  }
+  .pl-desktop-only {
+    display: none;
+  }
+  .pl-mobile-only {
+    display: flex;
+  }
+  .pl-search-input {
+    width: 100%;
   }
 }
 
@@ -955,8 +928,7 @@ body {
   .sidebar,
   .no-print,
   .toast-stack,
-  .modal-backdrop,
-  .splash-overlay {
+  .modal-backdrop {
     display: none !important;
   }
   .app-shell {

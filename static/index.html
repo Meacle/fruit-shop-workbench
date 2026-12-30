@@ -9,16 +9,13 @@
   <link rel="stylesheet" href="/static/css/workbench.css" />
 </head>
 <body>
-  <!-- Full-Screen Interactive Bento Splash Portal -->
-  <div id="splash-root" class="hidden"></div>
-
   <div class="app-shell">
     <!-- Left Fixed Navigation Rail (Desktop-First 260px) -->
     <aside class="sidebar">
       <div class="flex flex-col gap-5">
-        <!-- Clickable TATA Brand Lockup (Returns to Interactive Splash Screen) -->
+        <!-- Clickable TATA Brand Lockup (Returns to Dashboard) -->
         <div>
-          <button type="button" id="sidebar-logo-btn" class="brand-trigger" title="点击返回 TATA 交互启动页">
+          <button type="button" id="sidebar-logo-btn" class="brand-trigger" title="点击返回综合看板">
             <span class="brand-emblem" aria-hidden="true">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
                 <circle cx="12" cy="13" r="8" fill="#F3D152" stroke="#FFF8EE" stroke-width="1.6"/>
@@ -31,7 +28,7 @@
                 <span id="sidebar-shop-name" class="text-sm font-extrabold truncate" style="color: var(--ink-primary);">TATA果物商店</span>
                 <span id="demo-pill" class="badge badge-amber hidden">演示</span>
               </span>
-              <span class="block text-xs mt-0.5 truncate" style="color: var(--ink-muted);">鲜果到店 · 返回启动页</span>
+              <span class="block text-xs mt-0.5 truncate" style="color: var(--ink-muted);">鲜果到店 · 本地经营工作台</span>
             </span>
           </button>
           <p class="text-xs mt-2 px-1.5 num" style="color: var(--ink-muted);" id="sidebar-db-meta">
@@ -51,6 +48,12 @@
             <span class="flex items-center gap-2.5">
               <span data-icon="market"></span>
               <span>凌家塘每日行情</span>
+            </span>
+          </button>
+          <button type="button" class="nav-item" data-view="purchase">
+            <span class="flex items-center gap-2.5">
+              <span data-icon="clipboard"></span>
+              <span>食品进货台账</span>
             </span>
           </button>
           <button type="button" class="nav-item" data-view="fruitcut">

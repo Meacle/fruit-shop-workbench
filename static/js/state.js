@@ -13,8 +13,6 @@ export function currentMonthIso() {
   return todayIso().slice(0, 7);
 }
 
-export const SPLASH_SKIP_KEY = "tata_skip_splash_date";
-
 export const state = {
   currentView: "dashboard",
   opsTab: "pricing", // pricing | inventory | pnl
@@ -64,6 +62,19 @@ export const state = {
   inventoryFilter: {
     status: "ACTIVE",
     category: "",
+  },
+  purchaseFilter: {
+    range: "month", // month | all | custom
+    startDate: "",
+    endDate: "",
+    supplier: "",
+    food: "",
+    variety: "",
+  },
+  purchaseSticky: {
+    purchaseDate: todayIso(),
+    supplier: "",
+    spec: "斤",
   },
   pnlMonth: currentMonthIso(),
   renderers: {},

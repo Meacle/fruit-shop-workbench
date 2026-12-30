@@ -12,8 +12,9 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -41,6 +42,14 @@ from app.ledger import (
     save_daily_settlement,
     sync_settlement_after_member_tx,
 )
+from app.purchase_ledger import (
+    build_purchase_excel,
+    create_purchase_record,
+    delete_purchase_record,
+    import_purchase_backup_records,
+    list_purchase_records,
+    update_purchase_record,
+)
 from app.scraper import (
     compute_jin_price,
     fetch_lingjiatang_live,
@@ -49,6 +58,13 @@ from app.scraper import (
     upsert_market_rows,
 )
 from app.seed import reload_demo_data, reset_and_clear_demo_data, seed_if_empty
+from app.updater import (
+    APP_VERSION,
+    apply_hot_update,
+    check_remote_update,
+    get_local_version_info,
+    parse_github_repo,
+)
 
 STATIC_DIR = ROOT_DIR / "static"
 
@@ -65,9 +81,20 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="TATA果物商店 · 本地经营工作台",
-    version="2.0.0",
+    version=APP_VERSION,
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def add_static_nocache_headers(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/js/") or p.startswith("/static/css/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -192,6 +219,16 @@ class SettingsUpdateReq(BaseModel):
 class ClearDemoReq(BaseModel):
     keep_market_prices: bool = True
     keep_recipes: bool = True
+
+
+class UpdateConfigReq(BaseModel):
+    update_repo_url: str | None = None
+    update_branch: str | None = None
+    update_proxy: str | None = None
+
+
+class UpdateApplyReq(BaseModel):
+    allow_stash: bool = False
 
 
 # -------------------- Page & System Health --------------------
@@ -1160,3 +1197,158 @@ def api_clear_demo(req: ClearDemoReq) -> dict[str, Any]:
 def api_reseed_demo() -> dict[str, Any]:
     reload_demo_data(keep_live_market=True)
     return {"ok": True, "message": "已重新加载 TATA果物商店 演示数据（保留本地凌家塘实盘行情）"}
+
+
+# -------------------- Module 8: Food Purchase Ledger (食品进货台账) --------------------
+
+
+@app.get("/api/purchase-ledger/records")
+def api_purchase_ledger_list(
+    startDate: str = "",
+    endDate: str = "",
+    supplier: str = "",
+    food: str = "",
+    variety: str = "",
+) -> dict[str, Any]:
+    with get_db() as conn:
+        return list_purchase_records(
+            conn,
+            start_date=startDate,
+            end_date=endDate,
+            supplier=supplier,
+            food=food,
+            variety=variety,
+        )
+
+
+@app.post("/api/purchase-ledger/records", status_code=201)
+def api_purchase_ledger_create(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        record, err = create_purchase_record(conn, payload)
+        if err or record is None:
+            raise HTTPException(status_code=400, detail=err or "保存失败")
+        return {"ok": True, "record": record, "message": "保存成功"}
+
+
+@app.put("/api/purchase-ledger/records/{record_id}")
+def api_purchase_ledger_update(record_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        record, err, not_found = update_purchase_record(conn, record_id, payload)
+        if not_found:
+            raise HTTPException(status_code=404, detail=err or "该记录已被删除或不存在")
+        if err or record is None:
+            raise HTTPException(status_code=400, detail=err or "修改失败")
+        return {"ok": True, "record": record, "message": "修改已保存"}
+
+
+@app.delete("/api/purchase-ledger/records/{record_id}")
+def api_purchase_ledger_delete(record_id: int) -> dict[str, Any]:
+    with get_db() as conn:
+        deleted = delete_purchase_record(conn, record_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="该记录不存在或已被删除")
+        return {"ok": True, "message": "已删除"}
+
+
+@app.get("/api/purchase-ledger/export.xlsx")
+def api_purchase_ledger_export(
+    scope: str = "filtered",
+    startDate: str = "",
+    endDate: str = "",
+    supplier: str = "",
+    food: str = "",
+    variety: str = "",
+) -> Response:
+    with get_db() as conn:
+        settings = get_settings(conn)
+        shop_name = str(settings.get("shop_name") or "TATA果物商店")
+        xlsx_bytes, filename = build_purchase_excel(
+            conn,
+            scope="all" if scope == "all" else "filtered",
+            start_date=startDate,
+            end_date=endDate,
+            supplier=supplier,
+            food=food,
+            variety=variety,
+            shop_name=shop_name,
+        )
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"tata-ledger.xlsx\"; filename*=UTF-8''{quote(filename)}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/purchase-ledger/import-backup")
+async def api_purchase_ledger_import_backup(
+    file: UploadFile = File(...),
+    mode: str = Query(default="dedupe", pattern="^(if_empty|dedupe|replace)$"),
+) -> dict[str, Any]:
+    import json as _json
+
+    raw = await file.read()
+    try:
+        payload = _json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="上传文件不是有效的 UTF-8 JSON 备份文件") from exc
+
+    if mode == "replace":
+        create_db_backup(tag="pre_purchase_import")
+
+    with get_db() as conn:
+        try:
+            result = import_purchase_backup_records(conn, payload, mode=mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
+
+
+# -------------------- System In-App Hot Update --------------------
+
+
+@app.get("/api/system/update/status")
+def api_system_update_status() -> dict[str, Any]:
+    with get_db() as conn:
+        settings = get_settings(conn)
+    return get_local_version_info(ROOT_DIR, settings)
+
+
+@app.get("/api/system/update/check")
+def api_system_update_check() -> dict[str, Any]:
+    with get_db() as conn:
+        settings = get_settings(conn)
+    return check_remote_update(ROOT_DIR, settings)
+
+
+@app.put("/api/system/update/config")
+def api_system_update_config(req: UpdateConfigReq) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    if req.update_repo_url is not None:
+        url = req.update_repo_url.strip()
+        if url and not parse_github_repo(url):
+            raise HTTPException(status_code=400, detail="仓库地址必须是有效的 GitHub 仓库链接")
+        if url:
+            updates["update_repo_url"] = url
+    if req.update_branch is not None:
+        branch = req.update_branch.strip()
+        if branch:
+            updates["update_branch"] = branch
+    if req.update_proxy is not None:
+        updates["update_proxy"] = req.update_proxy.strip()
+
+    with get_db() as conn:
+        new_settings = update_settings(conn, updates)
+    return {"ok": True, "status": get_local_version_info(ROOT_DIR, new_settings)}
+
+
+@app.post("/api/system/update/apply")
+def api_system_update_apply(req: UpdateApplyReq) -> dict[str, Any]:
+    with get_db() as conn:
+        settings = get_settings(conn)
+    try:
+        return apply_hot_update(ROOT_DIR, settings, allow_stash=req.allow_stash, trigger_restart=True)
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

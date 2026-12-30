@@ -1340,8 +1340,23 @@ export async function renderSettingsView() {
   const root = document.getElementById("view-root");
   if (!root) return;
 
-  const data = await apiRequest("/api/settings");
+  const [data, updStatus] = await Promise.all([
+    apiRequest("/api/settings"),
+    apiRequest("/api/system/update/status").catch(() => null),
+  ]);
   const s = data.settings;
+  const upd = updStatus || {
+    app_version: "2.1.0",
+    is_git_repo: false,
+    branch: s.update_branch || "main",
+    local_commit_short: "未知",
+    local_commit_date: "",
+    dirty_files: [],
+    repo_url: s.update_repo_url || "https://github.com/Meacle/fruit-shop-workbench",
+    update_branch: s.update_branch || "main",
+    update_proxy: s.update_proxy || "",
+  };
+  const dirtyCount = Array.isArray(upd.dirty_files) ? upd.dirty_files.length : 0;
 
   const backupRows = data.recent_backups.length
     ? data.recent_backups
@@ -1467,6 +1482,69 @@ export async function renderSettingsView() {
           </div>
         </div>
       </div>
+
+      <!-- Hot Update Panel -->
+      <div class="panel p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle);">
+          <div class="flex items-center gap-2">
+            <h3 class="text-base font-bold m-0">版本管理与在线热更新</h3>
+            <span class="badge badge-brand num">v${escapeHtml(upd.app_version)}</span>
+            <span class="badge badge-neutral">${upd.is_git_repo ? "Git 快进模式" : "ZIP 覆盖模式"}</span>
+          </div>
+          <span class="text-xs num" style="color: var(--ink-muted);">
+            当前提交：${escapeHtml(upd.local_commit_short)} (${escapeHtml(upd.branch)})${upd.local_commit_date ? ` · ${escapeHtml(upd.local_commit_date)}` : ""}
+          </span>
+        </div>
+
+        <p class="text-xs m-0 leading-relaxed" style="color: var(--ink-secondary);">
+          更新前系统会自动将 <span class="num font-semibold">fruit_shop.db</span> 备份至 <span class="num">backups/</span>，绝不覆盖账本数据或虚拟环境。更新完成后服务自动重启并刷新页面。
+        </p>
+
+        ${
+          dirtyCount > 0
+            ? `<div class="panel-amber px-4 py-2.5 text-xs leading-relaxed" style="color: var(--amber-ink);">
+                检测到本地有 <strong>${dirtyCount}</strong> 项未提交改动（${escapeHtml(upd.dirty_files.slice(0, 4).join("、"))}${dirtyCount > 4 ? " 等" : ""}）。直接更新将被安全拦截，如需先保存改动再更新请勾选下方自动暂存选项。
+              </div>`
+            : ""
+        }
+
+        <form id="update-config-form" class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div class="field-group md:col-span-5">
+            <label class="field-label" for="upd-repo-url">GitHub 仓库地址</label>
+            <input id="upd-repo-url" type="text" autocomplete="off" class="field-input num" value="${escapeHtml(upd.repo_url)}" placeholder="https://github.com/owner/repo" />
+          </div>
+          <div class="field-group md:col-span-2">
+            <label class="field-label" for="upd-branch">跟踪分支</label>
+            <input id="upd-branch" type="text" autocomplete="off" class="field-input num" value="${escapeHtml(upd.update_branch)}" placeholder="main" />
+          </div>
+          <div class="field-group md:col-span-3">
+            <label class="field-label" for="upd-proxy">可选代理 (直连超时时填写)</label>
+            <input id="upd-proxy" type="text" autocomplete="off" class="field-input num" value="${escapeHtml(upd.update_proxy)}" placeholder="如 http://127.0.0.1:7897" />
+          </div>
+          <div class="md:col-span-2">
+            <button type="submit" class="btn btn-outline w-full justify-center">保存更新配置</button>
+          </div>
+        </form>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <label class="flex items-center gap-2 text-xs font-medium cursor-pointer" style="color: var(--ink-secondary);">
+            <input id="upd-allow-stash" type="checkbox" />
+            <span>若存在本地未提交改动，更新前自动暂存至 git stash</span>
+          </label>
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="btn-upd-check" class="btn btn-outline">
+              ${icon("refresh", 15)}
+              <span>检查新版本</span>
+            </button>
+            <button type="button" id="btn-upd-apply" class="btn btn-primary">
+              ${icon("download", 15)}
+              <span>一键热更新并重启</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="upd-result-box" class="hidden p-3.5 rounded-lg text-xs leading-relaxed" style="background: var(--bg-subtle); color: var(--ink-primary);"></div>
+      </div>
     </section>
   `;
 
@@ -1576,6 +1654,100 @@ export async function renderSettingsView() {
       await navigateTo("dashboard");
     } catch (err) {
       toast(err.message, "error");
+    }
+  });
+
+  const updResultBox = root.querySelector("#upd-result-box");
+  const showUpdResult = (msg, tone = "neutral") => {
+    if (!updResultBox) return;
+    updResultBox.classList.remove("hidden");
+    const badgeCls = tone === "ok" ? "badge-emerald" : tone === "warn" ? "badge-amber" : tone === "error" ? "badge-crimson" : "badge-neutral";
+    const label = tone === "ok" ? "已就绪" : tone === "warn" ? "有更新" : tone === "error" ? "异常" : "提示";
+    updResultBox.innerHTML = `<div class="flex flex-wrap items-center gap-2"><span class="badge ${badgeCls}">${label}</span><span>${escapeHtml(msg)}</span></div>`;
+  };
+
+  root.querySelector("#update-config-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest("/api/system/update/config", {
+        method: "PUT",
+        body: {
+          update_repo_url: root.querySelector("#upd-repo-url").value.trim(),
+          update_branch: root.querySelector("#upd-branch").value.trim(),
+          update_proxy: root.querySelector("#upd-proxy").value.trim(),
+        },
+      });
+      toast("热更新配置已保存", "ok");
+      showUpdResult("已保存仓库地址、分支与代理配置。", "ok");
+    } catch (err) {
+      toast(err.message, "error");
+      showUpdResult(err.message, "error");
+    }
+  });
+
+  root.querySelector("#btn-upd-check")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await apiRequest("/api/system/update/check");
+      if (!res.ok) {
+        showUpdResult(res.message || "检查失败", "error");
+      } else if (res.has_update) {
+        showUpdResult(res.message, "warn");
+      } else {
+        showUpdResult(res.message, "ok");
+      }
+    } catch (err) {
+      showUpdResult(err.message || "检查新版本失败", "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#btn-upd-apply")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    const allowStash = Boolean(root.querySelector("#upd-allow-stash")?.checked);
+    btn.disabled = true;
+    const oldHtml = btn.innerHTML;
+    btn.textContent = "正在备份并拉取更新...";
+    try {
+      const res = await apiRequest("/api/system/update/apply", {
+        method: "POST",
+        body: { allow_stash: allowStash },
+      });
+      toast(res.message, "ok", 6000);
+      showUpdResult(res.message, "ok");
+      if (res.restarting) {
+        let attempts = 0;
+        const pollRestart = async () => {
+          attempts += 1;
+          try {
+            const h = await fetch("/api/health", { cache: "no-store" });
+            if (h.ok && attempts >= 2) {
+              window.location.reload();
+              return;
+            }
+          } catch (_) {
+            // waiting for server restart
+          }
+          if (attempts < 25) {
+            setTimeout(pollRestart, 1000);
+          } else {
+            showUpdResult("更新已完成，但自动重连超时。请手动刷新页面或查看终端窗口状态。", "warn");
+            btn.innerHTML = oldHtml;
+            btn.disabled = false;
+          }
+        };
+        setTimeout(pollRestart, 1200);
+      } else {
+        btn.innerHTML = oldHtml;
+        btn.disabled = false;
+      }
+    } catch (err) {
+      toast(err.message, "error", 5500);
+      showUpdResult(err.message || "热更新失败", "error");
+      btn.innerHTML = oldHtml;
+      btn.disabled = false;
     }
   });
 }
