@@ -118,6 +118,13 @@ def get_attendance_overview(
         "total_part_time_pay": 0.0,
     }
 
+    from app.v41_engine import compute_monthly_commissions
+
+    comm_data = compute_monthly_commissions(conn, target_month)
+    comm_by_uid = comm_data["by_user"]
+    my_comm = round(float((comm_by_uid.get(uid) or {}).get("commission_amount") or 0.0), 2)
+    result["my_commission_amount"] = my_comm
+
     if is_mgr:
         all_rows = [
             dict(r)
@@ -148,8 +155,10 @@ def get_attendance_overview(
             u_id = int(u["id"])
             hrs = hours_by_uid.get(u_id, 0.0)
             rate = round(float(u["hourly_rate"] or 0.0), 2)
-            pay = round(hrs * rate, 2)
-            if hrs > 0 or rate > 0 or u["role"] != "admin":
+            base_pay = round(hrs * rate, 2)
+            comm_pay = round(float((comm_by_uid.get(u_id) or {}).get("commission_amount") or 0.0), 2)
+            pay = round(base_pay + comm_pay, 2)
+            if hrs > 0 or rate > 0 or comm_pay > 0 or u["role"] != "admin":
                 payroll.append(
                     {
                         "user_id": u_id,
@@ -160,6 +169,8 @@ def get_attendance_overview(
                         "shift_count": shifts_by_uid.get(u_id, 0),
                         "total_hours": hrs,
                         "hourly_rate": rate,
+                        "base_payable_amount": base_pay,
+                        "commission_amount": comm_pay,
                         "payable_amount": pay,
                     }
                 )
@@ -168,6 +179,7 @@ def get_attendance_overview(
         result["all_records"] = all_rows
         result["payroll_summary"] = payroll
         result["total_part_time_pay"] = round(total_pay, 2)
+        result["total_commission_pay"] = round(float(comm_data["total_commission"] or 0.0), 2)
 
     return result
 

@@ -49,6 +49,8 @@ def check_static_preflight_and_desensitization() -> None:
         ROOT / "static" / "js" / "views-gifts.js",
         ROOT / "static" / "js" / "views-labels.js",
         ROOT / "static" / "js" / "views-supply.js",
+        ROOT / "static" / "js" / "views-growth.js",
+        ROOT / "static" / "js" / "views-foodsafety.js",
         ROOT / "static" / "js" / "charts.js",
         ROOT / "static" / "js" / "icons.js",
         ROOT / "static" / "js" / "api.js",

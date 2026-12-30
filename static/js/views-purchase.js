@@ -1,8 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
-import { openRestockModal } from "/static/js/views-oa.js?v=4.0.0";
-import { renderSuppliersRadarSubView } from "/static/js/views-supply.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { openRestockModal } from "/static/js/views-oa.js?v=4.1.0";
+import { openCrmMatchModal } from "/static/js/views-growth.js?v=4.1.0";
+import { renderSuppliersRadarSubView } from "/static/js/views-supply.js?v=4.1.0";
 
 /* =========================================================================
  * MODULE: 食品进货台账 (Food Purchase Ledger)
@@ -248,6 +249,15 @@ export async function renderPurchaseLedgerView() {
             ${icon("refresh", 15)}
             <span>刷新台账</span>
           </button>
+        </div>
+      </div>
+
+      <!-- 顶部 CRM 到货匹配提示条（非阻塞） -->
+      <div id="pl-crm-banner" class="panel-emerald px-4 py-3 flex flex-wrap items-center justify-between gap-2 hidden">
+        <span id="pl-crm-banner-text" class="text-xs font-semibold" style="color: var(--emerald-ink);"></span>
+        <div class="flex gap-2">
+          <button type="button" id="pl-crm-banner-view" class="btn btn-sm btn-emerald">查看匹配熟客名单</button>
+          <button type="button" id="pl-crm-banner-close" class="btn btn-sm btn-outline">关闭</button>
         </div>
       </div>
 
@@ -944,7 +954,19 @@ export async function renderPurchaseLedgerView() {
     btn.disabled = true;
     btn.textContent = "保存中...";
     try {
-      await apiRequest("/api/purchase-ledger/records", { method: "POST", body: payload });
+      const saveRes = await apiRequest("/api/purchase-ledger/records", { method: "POST", body: payload });
+      const crmMatches = Array.isArray(saveRes?.crm_matches) ? saveRes.crm_matches : [];
+      if (crmMatches.length > 0) {
+        const b = q("#pl-crm-banner");
+        const bt = q("#pl-crm-banner-text");
+        const bv = q("#pl-crm-banner-view");
+        if (b && bt && bv) {
+          bt.textContent = `到货联动提醒：命中 ${crmMatches.length} 位偏好「${payload.foodName}」的熟客，可点击定向微信推新！`;
+          b.classList.remove("hidden");
+          bv.onclick = () => openCrmMatchModal(payload.foodName, crmMatches);
+          q("#pl-crm-banner-close").onclick = () => b.classList.add("hidden");
+        }
+      }
       sticky.purchaseDate = purchaseDate;
       sticky.supplier = supplier;
       sticky.spec = spec;

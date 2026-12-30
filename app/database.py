@@ -27,6 +27,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "miniprogram_default_image_url": "https://cypt.1903it.com/yb_wm/2624/2023/06/08/202306081433066995.png",
     "last_auto_backup_at": "",
     "last_auto_backup_file": "",
+    "weather_lat": 31.8112,
+    "weather_lon": 119.9741,
+    "weather_city": "常州",
+    "webhook_enabled": False,
+    "webhook_platform": "wecom",
+    "webhook_url": "",
+    "webhook_on_approval": True,
+    "webhook_morning_enabled": True,
+    "webhook_morning_time": "08:00",
+    "webhook_evening_enabled": True,
+    "webhook_evening_time": "22:00",
+    "last_webhook_morning_date": "",
+    "last_webhook_evening_date": "",
 }
 
 DEFAULT_FRUIT_LOSS_PRESETS: list[tuple[str, float]] = [
@@ -508,6 +521,123 @@ CREATE TABLE IF NOT EXISTS oa_knowledge_docs (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS b2b_receivables (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bill_no TEXT NOT NULL UNIQUE,
+    org_name TEXT NOT NULL,
+    contact_name TEXT NOT NULL DEFAULT '',
+    contact_phone TEXT NOT NULL DEFAULT '',
+    item_summary TEXT NOT NULL DEFAULT '',
+    total_amount REAL NOT NULL CHECK(total_amount >= 0),
+    paid_amount REAL NOT NULL DEFAULT 0.0 CHECK(paid_amount >= 0),
+    due_date TEXT NOT NULL,
+    invoice_status TEXT NOT NULL DEFAULT 'UNINVOICED' CHECK(invoice_status IN ('UNINVOICED', 'INVOICED')),
+    status TEXT NOT NULL DEFAULT 'UNPAID' CHECK(status IN ('UNPAID', 'PARTIAL', 'PAID')),
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS b2b_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receivable_id INTEGER NOT NULL REFERENCES b2b_receivables(id) ON DELETE CASCADE,
+    amount REAL NOT NULL CHECK(amount > 0),
+    pay_date TEXT NOT NULL,
+    payment_method TEXT NOT NULL DEFAULT '对公转账',
+    note TEXT NOT NULL DEFAULT '',
+    recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    recorded_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS crm_customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nickname TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    favorite_tags TEXT NOT NULL DEFAULT '',
+    avoid_note TEXT NOT NULL DEFAULT '',
+    recent_preference TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS clearance_prices (
+    item_key TEXT PRIMARY KEY,
+    clearance_price REAL NOT NULL CHECK(clearance_price >= 0),
+    tier_mode TEXT NOT NULL DEFAULT 'off30',
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cold_chain_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    log_date TEXT NOT NULL,
+    shift TEXT NOT NULL DEFAULT 'morning' CHECK(shift IN ('morning', 'evening')),
+    cabinet_temp REAL NOT NULL,
+    freezer_temp REAL NOT NULL,
+    disinfected INTEGER NOT NULL DEFAULT 1,
+    is_alert INTEGER NOT NULL DEFAULT 0,
+    alert_reason TEXT NOT NULL DEFAULT '',
+    operator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    operator_name TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS weather_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL,
+    fetched_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS marketing_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    event_month INTEGER NOT NULL CHECK(event_month >= 1 AND event_month <= 12),
+    event_day INTEGER NOT NULL CHECK(event_day >= 1 AND event_day <= 31),
+    event_date_override TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '礼盒节点',
+    prep_tip TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webhook_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS commission_rules (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    gift_mode TEXT NOT NULL DEFAULT 'percent' CHECK(gift_mode IN ('percent', 'fixed')),
+    gift_rate_pct REAL NOT NULL DEFAULT 3.0,
+    gift_threshold REAL NOT NULL DEFAULT 200.0,
+    gift_fixed_bonus REAL NOT NULL DEFAULT 10.0,
+    clearance_rate_pct REAL NOT NULL DEFAULT 2.0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS commission_sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_date TEXT NOT NULL,
+    sale_type TEXT NOT NULL DEFAULT 'clearance' CHECK(sale_type IN ('clearance', 'high_margin')),
+    item_name TEXT NOT NULL,
+    sale_amount REAL NOT NULL CHECK(sale_amount >= 0),
+    sales_staff_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    sales_staff_name TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_market_date ON market_prices(price_date DESC, name);
 CREATE INDEX IF NOT EXISTS idx_market_name ON market_prices(name, price_date ASC);
 CREATE INDEX IF NOT EXISTS idx_member_tx_date ON member_transactions(tx_date DESC, tx_type);
@@ -532,6 +662,10 @@ CREATE INDEX IF NOT EXISTS idx_oa_approvals_status ON oa_approvals(status, creat
 CREATE INDEX IF NOT EXISTS idx_oa_restock_status ON oa_restock_requests(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_gift_orders_status ON gift_orders(status, delivery_at ASC);
 CREATE INDEX IF NOT EXISTS idx_stocktake_items_sess ON stocktake_items(session_id, batch_type);
+CREATE INDEX IF NOT EXISTS idx_b2b_due ON b2b_receivables(status, due_date ASC);
+CREATE INDEX IF NOT EXISTS idx_b2b_pay_rec ON b2b_payments(receivable_id, pay_date DESC);
+CREATE INDEX IF NOT EXISTS idx_crm_tags ON crm_customers(favorite_tags);
+CREATE INDEX IF NOT EXISTS idx_cold_chain_date ON cold_chain_logs(log_date DESC, shift);
 """
 
 
@@ -777,6 +911,47 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
     sup_cols = {r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()}
     if "quality_rating" not in sup_cols:
         conn.execute("ALTER TABLE suppliers ADD COLUMN quality_rating INTEGER NOT NULL DEFAULT 5")
+    # 13. v4.1.0 增量补齐 shrinkage_records.loss_type 与 users 健康证字段
+    sh_cols = {r[1] for r in conn.execute("PRAGMA table_info(shrinkage_records)").fetchall()}
+    if "loss_type" not in sh_cols:
+        conn.execute("ALTER TABLE shrinkage_records ADD COLUMN loss_type TEXT NOT NULL DEFAULT 'SPOILAGE'")
+    g_cols_v41 = {r[1] for r in conn.execute("PRAGMA table_info(gift_orders)").fetchall()}
+    if "sales_staff_id" not in g_cols_v41:
+        conn.execute("ALTER TABLE gift_orders ADD COLUMN sales_staff_id INTEGER REFERENCES users(id) ON DELETE SET NULL")
+    if "sales_staff_name" not in g_cols_v41:
+        conn.execute("ALTER TABLE gift_orders ADD COLUMN sales_staff_name TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO commission_rules (id, gift_mode, gift_rate_pct, gift_threshold, gift_fixed_bonus, clearance_rate_pct, updated_at)
+        VALUES (1, 'percent', 3.0, 200.0, 10.0, 2.0, ?)
+        """,
+        (ts,),
+    )
+    u_cols_v41 = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "health_cert_no" not in u_cols_v41:
+        conn.execute("ALTER TABLE users ADD COLUMN health_cert_no TEXT NOT NULL DEFAULT ''")
+    if "health_cert_expiry" not in u_cols_v41:
+        conn.execute("ALTER TABLE users ADD COLUMN health_cert_expiry TEXT NOT NULL DEFAULT ''")
+    # 14. v4.1.0 初始化常州医院周边营销日历（仅当为空）
+    ev_cnt = conn.execute("SELECT COUNT(*) FROM marketing_events").fetchone()[0]
+    if ev_cnt == 0:
+        default_events = [
+            ("新春年货节", 2, 10, "礼盒节点", "提前备足车厘子礼盒、手提袋与红金贺卡，主推医院科室与企事业单位拜年单"),
+            ("三八妇女节", 3, 8, "医院节点", "提前 10 天锁单高颜值草莓/蓝莓礼盒与丝带包材，面向医院女医护与科室定向推新"),
+            ("母亲节", 5, 10, "礼盒节点", "主推低糖温润果篮（苹果、爱媛橙、蓝莓），提前准备感恩贺卡模板"),
+            ("国际护士节", 5, 12, "医院节点", "常州医院核心高毛利节点！提前备足果切茶歇拼盘盒与冰袋，沟通科室团购月结挂账"),
+            ("中国医师节", 8, 19, "医院节点", "提前对接医生科室预订精品果篮与阳光玫瑰礼盒，备齐发票与手写祝福卡"),
+            ("教师节", 9, 10, "礼盒节点", "提前准备 198/298/398 元三档标准礼盒报价单，便于家长群快速预订"),
+            ("中秋佳节", 9, 25, "礼盒节点", "全年礼盒高峰期，提前锁定精品柚子、晴王葡萄与高端礼箱包材"),
+        ]
+        for title, em, ed, cat, tip in default_events:
+            conn.execute(
+                """
+                INSERT INTO marketing_events (title, event_month, event_day, event_date_override, category, prep_tip, is_active, created_at)
+                VALUES (?, ?, ?, '', ?, ?, 1, ?)
+                """,
+                (title, em, ed, cat, tip, ts),
+            )
     kb_cnt = conn.execute("SELECT COUNT(*) FROM oa_knowledge_docs").fetchone()[0]
     if kb_cnt == 0:
         default_docs = [

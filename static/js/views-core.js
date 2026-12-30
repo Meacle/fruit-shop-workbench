@@ -1,8 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
-import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
-import { openDailyBriefModal, openRestockModal } from "/static/js/views-oa.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
+import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { openDailyBriefModal, openRestockModal } from "/static/js/views-oa.js?v=4.1.0";
+import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.1.0";
 
 /* =========================================================================
  * MODULE 1: 综合看板 / 我的门店工作台（普通员工自动财务脱敏）
@@ -204,6 +205,29 @@ export async function renderDashboardView() {
         </div>`
       : "";
 
+  const b2bAlertCount = Number(boot?.badges?.b2b_alert_count || 0);
+  const b2bOverdueCount = Number(boot?.badges?.b2b_overdue_count || 0);
+  const b2bAlertBar =
+    hasPerm("ar:view") && b2bAlertCount > 0
+      ? `<div class="panel-redline px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs font-semibold" style="color: var(--crimson-ink);">
+            B2B 应收回款预警：当前共有 <strong>${b2bAlertCount}</strong> 笔团购挂账即将到期或逾期${b2bOverdueCount > 0 ? `（含逾期 <strong>${b2bOverdueCount}</strong> 笔）` : ""}
+          </div>
+          <button type="button" id="dash-go-ar" class="btn btn-sm btn-danger">查看应收台账</button>
+        </div>`
+      : "";
+
+  const certExpiring = Number(boot?.badges?.health_cert_expiring_count || 0);
+  const certAlertBar =
+    certExpiring > 0
+      ? `<div class="panel-amber px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <div class="text-xs font-semibold" style="color: var(--amber-ink);">
+            食安合规提醒：共有 <strong>${certExpiring}</strong> 位员工健康证将于 30 天内到期或已过期，请及时安排续办。
+          </div>
+          <button type="button" id="dash-go-cc" class="btn btn-sm btn-amber">查看冷链与健康证</button>
+        </div>`
+      : "";
+
   const k = dash.kpis;
   const shrinkCardClass = k.is_shrinkage_alert ? "panel-redline" : "panel";
   const shrinkTextColor = k.is_shrinkage_alert ? "var(--crimson-ink)" : "var(--ink-primary)";
@@ -244,6 +268,9 @@ export async function renderDashboardView() {
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-6">
       ${oaAlertBar}
+      ${b2bAlertBar}
+      ${certAlertBar}
+      <div id="dash-advisor-slot"></div>
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 class="text-2xl font-bold tracking-tight m-0">综合看板</h2>
@@ -255,6 +282,7 @@ export async function renderDashboardView() {
           ${hasPerm("purchase:view") ? `<button type="button" id="dash-go-purchase" class="btn btn-outline">${icon("clipboard", 15)}<span>食品进货台账</span></button>` : ""}
           ${hasPerm("pricing:view") ? `<button type="button" id="dash-go-bom" class="btn btn-outline">${icon("tag", 15)}<span>商品定价中心</span></button>` : ""}
           ${hasPerm("snacks:view") ? `<button type="button" id="dash-go-snacks" class="btn btn-outline">${icon("barcode", 15)}<span>零食扫码入库</span></button>` : ""}
+          <button type="button" id="dash-clearance-btn" class="btn btn-outline">${icon("message", 15)}<span>晚市清仓接龙</span></button>
           <button type="button" id="dash-daily-brief-btn" class="btn btn-outline">${icon("share", 15)}<span>生成今日经营日报</span></button>
           ${hasPerm("settlement:view") ? `<button type="button" id="dash-go-settle" class="btn btn-primary">${icon("settle", 15)}<span>${ts.exists ? "复核今日打烊对账" : "执行今日打烊对账"}</span></button>` : ""}
         </div>
@@ -416,6 +444,132 @@ export async function renderDashboardView() {
   root.querySelector("#dash-card-snacks")?.addEventListener("click", () => navigateTo("snacks"));
   root.querySelector("#dash-go-settle")?.addEventListener("click", () => navigateTo("settlement"));
   root.querySelector("#dash-daily-brief-btn")?.addEventListener("click", () => openDailyBriefModal(dash.as_of_date));
+  root.querySelector("#dash-clearance-btn")?.addEventListener("click", () => openEveningClearanceModal());
+  root.querySelector("#dash-go-ar")?.addEventListener("click", () => navigateTo("gifts", { giftsTab: "ar" }));
+  root.querySelector("#dash-go-cc")?.addEventListener("click", () => navigateTo("oa", { oaTab: "coldchain" }));
+
+  // Load weather stock advisor & hospital marketing calendar non-blockingly
+  const advSlot = root.querySelector("#dash-advisor-slot");
+  const loadAdvisor = async (forceRefresh = false) => {
+    if (!advSlot) return;
+    try {
+      const adv = await apiRequest(`/api/advisor/overview${forceRefresh ? "?refresh=true" : ""}`);
+      const w = adv.weather || {};
+      const wDays = Array.isArray(w.days) ? w.days : [];
+      const events = (adv.events || []).slice(0, 4);
+      const upcoming = adv.upcoming_events || [];
+      const canEditEv = canManageOa() || hasPerm("settings:edit");
+      advSlot.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div class="panel p-4 lg:col-span-7 flex flex-col gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="badge badge-brand">${escapeHtml(w.city || "常州")}天气参谋</span>
+                ${w.degraded ? '<span class="badge badge-amber">离线/缓存降级</span>' : (w.from_cache ? '<span class="badge badge-neutral">3小时缓存</span>' : '<span class="badge badge-emerald">实时</span>')}
+              </div>
+              <button type="button" id="adv-refresh-weather" class="btn btn-sm btn-outline">${icon("refresh", 13)}<span>刷新天气</span></button>
+            </div>
+            <div class="flex flex-wrap gap-3 text-xs num">
+              ${wDays.length ? wDays.map((d) => `
+                <div class="px-3 py-1.5 rounded-lg" style="background: var(--bg-subtle);">
+                  <strong>${escapeHtml(d.label)}</strong> ${escapeHtml(d.weather)} / ${fmtNum(d.temp_min, 0)}到${fmtNum(d.temp_max, 0)}℃ / 降雨概率 ${Number(d.rain_prob || 0)}%
+                </div>
+              `).join("") : '<span style="color: var(--ink-muted);">暂无实时预报数据</span>'}
+            </div>
+            <div class="text-xs font-medium px-3 py-2 rounded-lg" style="background: var(--amber-soft); color: var(--amber-ink);">
+              备货建议：${escapeHtml(w.advice || "按常规水平备货")}
+            </div>
+          </div>
+
+          <div class="panel p-4 lg:col-span-5 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold">医院与礼盒营销日历</span>
+                ${upcoming.length ? `<span class="badge badge-crimson num">${upcoming.length} 个10日内节点</span>` : ""}
+              </div>
+              ${canEditEv ? `<button type="button" id="adv-add-event" class="btn btn-sm btn-outline">${icon("plus", 13)}<span>新增节点</span></button>` : ""}
+            </div>
+            <div class="flex flex-col gap-1.5">
+              ${events.map((ev) => `
+                <div class="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs" style="background: ${ev.is_upcoming ? "var(--crimson-soft)" : "var(--bg-subtle)"};">
+                  <div class="min-w-0">
+                    <span class="font-bold">${escapeHtml(ev.title)}</span>
+                    <span class="badge ${ev.is_upcoming ? "badge-crimson" : "badge-neutral"} num ml-1">${ev.days_until === 0 ? "就是今天" : `${ev.days_until} 天后`}</span>
+                    <div class="text-[11px] mt-0.5 truncate" style="color: var(--ink-secondary);">${escapeHtml(ev.prep_tip || ev.next_date)}</div>
+                  </div>
+                  ${canEditEv ? `<button type="button" class="btn btn-sm btn-danger adv-del-ev shrink-0" data-evid="${ev.id}" style="min-height: 28px; padding: 2px 6px;">删</button>` : ""}
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        </div>
+      `;
+      advSlot.querySelector("#adv-refresh-weather")?.addEventListener("click", () => loadAdvisor(true));
+      advSlot.querySelectorAll(".adv-del-ev").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          if (!window.confirm("确认删除该营销节点吗？")) return;
+          try {
+            await apiRequest(`/api/advisor/events/${btn.dataset.evid}`, { method: "DELETE" });
+            toast("已删除营销节点", "ok");
+            await loadAdvisor(false);
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        });
+      });
+      advSlot.querySelector("#adv-add-event")?.addEventListener("click", () => {
+        openModal(
+          "新增医院 / 礼盒营销节点",
+          `
+          <form id="ev-form" class="flex flex-col gap-3">
+            <div class="field-group">
+              <label class="field-label">节点名称 *</label>
+              <input id="ev-title" type="text" required class="field-input" placeholder="如：科室周年庆茶歇日" />
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <div class="field-group"><label class="field-label">月份</label><input id="ev-m" type="number" min="1" max="12" required class="field-input num" value="5" /></div>
+              <div class="field-group"><label class="field-label">日期</label><input id="ev-d" type="number" min="1" max="31" required class="field-input num" value="12" /></div>
+              <div class="field-group"><label class="field-label">分类</label><input id="ev-cat" type="text" class="field-input" value="医院节点" /></div>
+            </div>
+            <div class="field-group">
+              <label class="field-label">备货提示</label>
+              <input id="ev-tip" type="text" class="field-input" placeholder="如：提前备足果切盒与贺卡" />
+            </div>
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" class="btn btn-outline" id="ev-cancel">取消</button>
+              <button type="submit" class="btn btn-primary">保存节点</button>
+            </div>
+          </form>
+          `,
+          "460px"
+        );
+        document.getElementById("ev-cancel")?.addEventListener("click", closeModal);
+        document.getElementById("ev-form")?.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          try {
+            await apiRequest("/api/advisor/events", {
+              method: "POST",
+              body: {
+                title: document.getElementById("ev-title").value.trim(),
+                event_month: Number(document.getElementById("ev-m").value),
+                event_day: Number(document.getElementById("ev-d").value),
+                category: document.getElementById("ev-cat").value.trim(),
+                prep_tip: document.getElementById("ev-tip").value.trim(),
+              },
+            });
+            closeModal();
+            toast("已新增营销日历节点", "ok");
+            await loadAdvisor(false);
+          } catch (err) {
+            toast(err.message, "error");
+          }
+        });
+      });
+    } catch (_) {
+      advSlot.innerHTML = "";
+    }
+  };
+  loadAdvisor(false);
   root.querySelector("#dash-go-inventory")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-shrink")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-apr")?.addEventListener("click", () => navigateTo("oa", { oaTab: "approvals" }));

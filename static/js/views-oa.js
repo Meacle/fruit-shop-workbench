@@ -1,6 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { renderColdChainTab, renderCommissionTab } from "/static/js/views-foodsafety.js?v=4.1.0";
 
 const OA_TABS = [
   ["attendance", "1. 打卡与工时薪资"],
@@ -10,6 +11,8 @@ const OA_TABS = [
   ["announcements", "5. 门店公告与回执"],
   ["restock", "6. 缺货与耗材提报"],
   ["knowledge", "7. SOP 知识库"],
+  ["coldchain", "8. 冷链与食安自查"],
+  ["commissions", "9. 销售提成小榜"],
 ];
 
 let oaMonth = currentMonthIso();
@@ -181,6 +184,8 @@ export async function renderOaView() {
   else if (activeTab === "announcements") await renderAnnouncementsTab(slot);
   else if (activeTab === "restock") await renderRestockTab(slot);
   else if (activeTab === "knowledge") await renderKnowledgeTab(slot);
+  else if (activeTab === "coldchain") await renderColdChainTab(slot);
+  else if (activeTab === "commissions") await renderCommissionTab(slot);
   else await renderAttendanceTab(slot);
 }
 
@@ -225,7 +230,9 @@ async function renderAttendanceTab(slot) {
                 <th class="text-right">打卡班次</th>
                 <th class="text-right">总工时</th>
                 <th class="text-right">时薪</th>
-                <th class="text-right">应发工资</th>
+                <th class="text-right">工时薪资</th>
+                <th class="text-right">销售提成</th>
+                <th class="text-right">应发总薪资</th>
               </tr>
             </thead>
             <tbody>
@@ -238,10 +245,12 @@ async function renderAttendanceTab(slot) {
                     <td class="text-right num">${p.shift_count}</td>
                     <td class="text-right num font-semibold">${fmtNum(p.total_hours, 2)} h</td>
                     <td class="text-right num">${fmtMoney(p.hourly_rate)}/h</td>
+                    <td class="text-right num">${fmtMoney(p.base_payable_amount ?? (p.total_hours * p.hourly_rate))}</td>
+                    <td class="text-right num" style="color: var(--brand-orange-hover);">+${fmtMoney(p.commission_amount || 0)}</td>
                     <td class="text-right num font-bold" style="color: var(--emerald-ink);">${fmtMoney(p.payable_amount)}</td>
                   </tr>`
                 )
-                .join("") || `<tr><td colspan="6" class="text-center py-6 text-xs" style="color: var(--ink-muted);">暂无人员工时数据</td></tr>`}
+                .join("") || `<tr><td colspan="8" class="text-center py-6 text-xs" style="color: var(--ink-muted);">暂无人员工时数据</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -297,7 +306,8 @@ async function renderAttendanceTab(slot) {
           </div>
           <div class="text-xs num" style="color: var(--ink-secondary);">
             本月本人累计工时：<strong>${fmtNum(data.my_total_hours, 2)} 小时</strong>
-            ${data.my_hourly_rate > 0 ? ` · 时薪 ${fmtMoney(data.my_hourly_rate)}/h · 预计薪资 <strong style="color: var(--emerald-ink);">${fmtMoney(data.my_estimated_pay)}</strong>` : ""}
+            ${data.my_hourly_rate > 0 ? ` · 时薪 ${fmtMoney(data.my_hourly_rate)}/h · 工时薪资 ${fmtMoney(data.my_estimated_pay)}` : ""}
+            ${Number(data.my_commission_amount || 0) > 0 ? ` · 本月提成 <strong style="color: var(--brand-orange-hover);">+${fmtMoney(data.my_commission_amount)}</strong>` : ""}
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-3">

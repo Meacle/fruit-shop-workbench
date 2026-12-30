@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { closeModal, openModal, state, toast } from "/static/js/state.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { closeModal, openModal, state, toast } from "/static/js/state.js?v=4.1.0";
 
 const MODULE_LABELS = {
   auth: "账号与登录",
@@ -123,6 +123,17 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
             <input id="oa-trusted-device" type="checkbox" ${isEdit && user.allow_trusted_device ? "checked" : ""} ${initRole === "admin" ? "disabled" : ""} />
             <span>允许受信任设备 7 天免重登（仅普通账号）</span>
           </label>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="field-group">
+          <label class="field-label" for="oa-health-no">健康证编号（选填）</label>
+          <input id="oa-health-no" type="text" class="field-input num" value="${escapeHtml(isEdit ? user.health_cert_no || "" : "")}" placeholder="如：CZ2026001234" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="oa-health-exp">健康证到期日（提前 30 天预警）</label>
+          <input id="oa-health-exp" type="date" class="field-input num" value="${escapeHtml(isEdit ? user.health_cert_expiry || "" : "")}" />
         </div>
       </div>
 
@@ -266,6 +277,8 @@ function openUserEditorModal({ user, permTree, rolePresets, onSaved }) {
       must_change_password: Boolean(document.getElementById("oa-must-change")?.checked),
       hourly_rate: Math.max(0, Number(document.getElementById("oa-hourly-rate")?.value || 0)),
       allow_trusted_device: roleVal !== "admin" && Boolean(document.getElementById("oa-trusted-device")?.checked),
+      health_cert_no: document.getElementById("oa-health-no")?.value.trim() || "",
+      health_cert_expiry: document.getElementById("oa-health-exp")?.value || "",
       note: document.getElementById("oa-note").value.trim(),
     };
     try {
@@ -391,7 +404,7 @@ export async function renderAdminView() {
               <div class="font-bold num">${escapeHtml(u.username)} ${isSelf ? '<span class="badge badge-brand ml-1">当前</span>' : ""}</div>
               <div class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(u.display_name)}</div>
               <div class="text-[11px] num mt-0.5" style="color: var(--ink-muted);">
-                ${u.hourly_rate > 0 ? `时薪 ${fmtMoney(u.hourly_rate)}/h · ` : ""}${canFin ? "成本毛利可见" : "财务已脱敏"}${u.allow_trusted_device ? " · 允许7天免登" : ""}
+                ${u.hourly_rate > 0 ? `时薪 ${fmtMoney(u.hourly_rate)}/h · ` : ""}${canFin ? "成本毛利可见" : "财务已脱敏"}${u.allow_trusted_device ? " · 允许7天免登" : ""}${u.health_cert_expiry ? ` · 健康证至 ${escapeHtml(u.health_cert_expiry)}` : ""}
               </div>
             </td>
             <td>${roleBadge}</td>

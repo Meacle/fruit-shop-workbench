@@ -80,7 +80,7 @@ def run_v3_tests() -> None:
                 assert 'data-view="pricing"' in idx_resp.text, "缺少商品定价中心菜单"
                 assert 'data-view="snacks"' in idx_resp.text, "缺少零食管理菜单"
                 assert "html5-qrcode.min.js" in idx_resp.text, "缺少离线扫码库脚本"
-                assert "?v=4.0.0" in idx_resp.text, "缺少防缓存版本号"
+                assert "?v=4.1.0" in idx_resp.text, "缺少防缓存版本号"
                 assert 'id="auth-gate"' in idx_resp.text, "缺少启动登录页"
                 auth_mod.clear_rate_limits()
                 r_login = client.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD})

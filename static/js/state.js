@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
+import { apiRequest, escapeHtml } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
 
 export function todayIso() {
   const d = new Date();
@@ -53,6 +53,7 @@ export const state = {
   pricingTab: "fruitcut", // fruitcut | retail
   pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
   purchaseTab: "ledger", // ledger | suppliers
+  giftsTab: "kanban", // kanban | ar | crm
   opsTab: "inventory", // inventory | pnl | stocktake
   oaTab: "attendance", // attendance | shifts | sop | approvals | announcements | restock | knowledge
   theme: localStorage.getItem("tata_workbench_theme") || "light",
@@ -436,6 +437,9 @@ export async function navigateTo(view, options = {}) {
   }
   if (options.purchaseTab) {
     state.purchaseTab = options.purchaseTab;
+  }
+  if (options.giftsTab) {
+    state.giftsTab = options.giftsTab;
   }
   if (options.opsTab && options.opsTab !== "pricing") {
     state.opsTab = options.opsTab;

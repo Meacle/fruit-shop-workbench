@@ -279,7 +279,7 @@ def run_tests() -> None:
 
                 # 6. 热更新状态/配置与 ZIP 覆盖防丢库保护测试
                 st_resp = client.get("/api/system/update/status")
-                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "4.0.0"
+                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "4.1.0"
                 cfg_resp = client.put(
                     "/api/system/update/config",
                     json={"update_repo_url": "https://github.com/Meacle/fruit-shop-workbench", "update_branch": "main", "update_proxy": ""},

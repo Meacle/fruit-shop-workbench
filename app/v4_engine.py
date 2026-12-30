@@ -108,6 +108,8 @@ def _enrich_gift_order(row: sqlite3.Row | dict[str, Any], now_dt: datetime | Non
         "minutes_left": minutes_left,
         "is_urgent": is_urgent,
         "is_overdue": is_overdue,
+        "sales_staff_id": rec.get("sales_staff_id"),
+        "sales_staff_name": rec.get("sales_staff_name") or "",
         "created_by": rec.get("created_by"),
         "created_by_name": rec.get("created_by_name") or "",
         "created_at": rec.get("created_at") or "",
@@ -160,6 +162,9 @@ def list_gift_orders(conn: sqlite3.Connection, user: dict[str, Any], status: str
             pending_budget_total += float(o["budget_amount"] or 0.0)
 
     recipes = conn.execute("SELECT id, name, box_spec FROM fruit_cut_recipes ORDER BY updated_at DESC").fetchall()
+    staff_opts = [
+        dict(r) for r in conn.execute("SELECT id, display_name, username FROM users WHERE is_active = 1 ORDER BY id ASC").fetchall()
+    ]
     summary: dict[str, Any] = {
         "total": len(raw_orders),
         "counts": counts,
@@ -170,6 +175,7 @@ def list_gift_orders(conn: sqlite3.Connection, user: dict[str, Any], status: str
         "orders": orders,
         "summary": summary,
         "quick_refs": [dict(r) for r in recipes],
+        "staff_options": staff_opts,
         "financial_masked": not can_fin,
     }
 
@@ -196,6 +202,14 @@ def create_gift_order(
     can_fin = can_view_cost_and_margin(user)
     internal_cost = max(0.0, round(float(payload.get("internal_cost") or 0.0), 2)) if can_fin else 0.0
     items = _normalize_gift_items(payload.get("items"))
+    raw_sid = payload.get("sales_staff_id")
+    sales_staff_id: int | None = None
+    sales_staff_name = ""
+    if raw_sid not in (None, "", 0, "0"):
+        u_row = conn.execute("SELECT id, display_name, username FROM users WHERE id = ?", (int(raw_sid),)).fetchone()
+        if u_row:
+            sales_staff_id = int(u_row["id"])
+            sales_staff_name = u_row["display_name"] or u_row["username"]
     order_no = _gen_gift_order_no()
     ts = now_str()
 
@@ -204,9 +218,9 @@ def create_gift_order(
         INSERT INTO gift_orders (
             order_no, customer_name, customer_phone, delivery_type, delivery_at,
             budget_amount, payment_status, deposit_amount, status, items_json,
-            greeting_card, internal_note, internal_cost,
+            greeting_card, internal_note, internal_cost, sales_staff_id, sales_staff_name,
             created_by, created_by_name, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             order_no,
@@ -221,6 +235,8 @@ def create_gift_order(
             str(payload.get("greeting_card") or "").strip(),
             str(payload.get("internal_note") or "").strip(),
             internal_cost,
+            sales_staff_id,
+            sales_staff_name,
             int(user["id"]),
             user.get("display_name") or user.get("username") or "",
             ts,
@@ -280,12 +296,26 @@ def update_gift_order(
     if status not in GIFT_STATUSES:
         raise ValueError("订单状态无效")
 
+    sales_staff_id = row["sales_staff_id"] if "sales_staff_id" in row.keys() else None
+    sales_staff_name = row["sales_staff_name"] if "sales_staff_name" in row.keys() else ""
+    if "sales_staff_id" in payload:
+        raw_sid = payload.get("sales_staff_id")
+        if raw_sid in (None, "", 0, "0"):
+            sales_staff_id = None
+            sales_staff_name = ""
+        else:
+            u_row = conn.execute("SELECT id, display_name, username FROM users WHERE id = ?", (int(raw_sid),)).fetchone()
+            if u_row:
+                sales_staff_id = int(u_row["id"])
+                sales_staff_name = u_row["display_name"] or u_row["username"]
+
     conn.execute(
         """
         UPDATE gift_orders SET
             customer_name = ?, customer_phone = ?, delivery_type = ?, delivery_at = ?,
             budget_amount = ?, payment_status = ?, deposit_amount = ?, status = ?,
-            items_json = ?, greeting_card = ?, internal_note = ?, internal_cost = ?, updated_at = ?
+            items_json = ?, greeting_card = ?, internal_note = ?, internal_cost = ?,
+            sales_staff_id = ?, sales_staff_name = ?, updated_at = ?
         WHERE id = ?
         """,
         (
@@ -301,6 +331,8 @@ def update_gift_order(
             str(payload.get("greeting_card", row["greeting_card"])).strip(),
             str(payload.get("internal_note", row["internal_note"])).strip(),
             internal_cost,
+            sales_staff_id,
+            sales_staff_name,
             now_str(),
             int(order_id),
         ),
@@ -1364,9 +1396,36 @@ class AutoBackupScheduler:
             try:
                 now = datetime.now()
                 today = now.strftime("%Y-%m-%d")
+                hm = now.strftime("%H:%M")
                 if now.hour == 3 and now.minute < 10 and self._last_run_date != today:
                     run_auto_backup(retention_days=30)
                     self._last_run_date = today
+
+                # v4.1.0 Scheduled Webhook morning/evening pushes
+                import app.database as dbmod
+                from app.v41_engine import build_evening_push_content, build_morning_push_content, send_webhook_notification
+
+                with dbmod.get_db(dbmod.DB_PATH) as conn:
+                    st = dbmod.get_settings(conn)
+                    wh_on = bool(st.get("webhook_enabled")) and bool(str(st.get("webhook_url") or "").strip())
+                    m_on = bool(st.get("webhook_morning_enabled", True))
+                    m_time = str(st.get("webhook_morning_time") or "08:00").strip()
+                    m_last = str(st.get("last_webhook_morning_date") or "")
+                    e_on = bool(st.get("webhook_evening_enabled", True))
+                    e_time = str(st.get("webhook_evening_time") or "22:00").strip()
+                    e_last = str(st.get("last_webhook_evening_date") or "")
+                    morning_job = None
+                    evening_job = None
+                    if wh_on and m_on and hm == m_time and m_last != today:
+                        morning_job = build_morning_push_content(conn)
+                        dbmod.update_settings(conn, {"last_webhook_morning_date": today})
+                    if wh_on and e_on and hm == e_time and e_last != today:
+                        evening_job = build_evening_push_content(conn)
+                        dbmod.update_settings(conn, {"last_webhook_evening_date": today})
+                if morning_job:
+                    send_webhook_notification("morning_digest", morning_job[0], morning_job[1])
+                if evening_job:
+                    send_webhook_notification("evening_digest", evening_job[0], evening_job[1])
             except Exception:
                 pass
             if self._stop_event.wait(60.0):

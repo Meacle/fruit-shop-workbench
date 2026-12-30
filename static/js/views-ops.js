@@ -1,8 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { canViewFinance, closeModal, hasAnyPerm, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
-import { openDailyBriefModal } from "/static/js/views-oa.js?v=4.0.0";
-import { renderStocktakeSubView } from "/static/js/views-supply.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { canViewFinance, closeModal, hasAnyPerm, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { openDailyBriefModal } from "/static/js/views-oa.js?v=4.1.0";
+import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.1.0";
+import { renderStocktakeSubView } from "/static/js/views-supply.js?v=4.1.0";
 
 /* =========================================================================
  * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
@@ -858,18 +859,26 @@ async function renderInventorySubView(slot) {
   const shrinkRows = data.shrinkage_records.length
     ? data.shrinkage_records
         .map(
-          (s) => `
+          (s) => {
+            const lt = s.loss_type || "SPOILAGE";
+            const ltBadge = lt === "SAMPLING"
+              ? '<span class="badge badge-brand">试吃营销</span>'
+              : lt === "STAFF_PERK"
+                ? '<span class="badge badge-emerald">员工福利</span>'
+                : '<span class="badge badge-crimson">烂果损耗</span>';
+            return `
         <tr>
           <td class="num text-xs">${escapeHtml(s.loss_date)}</td>
-          <td class="font-semibold">${escapeHtml(s.item_name)}</td>
+          <td class="font-semibold">${escapeHtml(s.item_name)} ${ltBadge}</td>
           <td class="text-right num">${fmtNum(s.loss_qty, 2)}</td>
           <td class="text-right num">${invMasked ? "已脱敏" : fmtMoney(s.unit_cost)}</td>
           <td class="text-right num font-bold" style="color: var(--crimson-ink);">${invMasked ? "已脱敏" : fmtMoney(s.loss_amount)}</td>
           <td class="text-xs" style="color: var(--ink-secondary);">${escapeHtml(s.reason || "-")}</td>
-        </tr>`
+        </tr>`;
+          }
         )
         .join("")
-    : `<tr><td colspan="6" class="text-center py-6 text-xs" style="color: var(--ink-muted);">暂无烂果报损记录</td></tr>`;
+    : `<tr><td colspan="6" class="text-center py-6 text-xs" style="color: var(--ink-muted);">暂无损耗/试吃记录</td></tr>`;
 
   slot.innerHTML = `
     <div class="flex flex-col gap-5">
@@ -879,7 +888,10 @@ async function renderInventorySubView(slot) {
             <span style="color: var(--amber-ink);">${icon("alert", 17)}</span>
             <h3 class="text-sm font-bold m-0" style="color: var(--amber-ink);">今日临期清仓清单（优先切果盘或晚市特惠出清）</h3>
           </div>
-          <span class="badge badge-amber num">${data.expiring_clearance.length} 批预警</span>
+          <div class="flex items-center gap-2">
+            <button type="button" id="inv-clearance-btn" class="btn btn-sm btn-amber">${icon("message", 14)}<span>晚市清仓接龙</span></button>
+            <span class="badge badge-amber num">${data.expiring_clearance.length} 批预警</span>
+          </div>
         </div>
         <div class="data-table-wrap" style="background: var(--bg-surface);">
           <table class="data-table">
@@ -1067,6 +1079,7 @@ async function renderInventorySubView(slot) {
     }
   });
 
+  slot.querySelector("#inv-clearance-btn")?.addEventListener("click", () => openEveningClearanceModal());
   slot.querySelectorAll("[data-shrink-batch]").forEach((btn) => {
     btn.addEventListener("click", () => {
       openShrinkageModal({
@@ -1118,6 +1131,15 @@ function openShrinkageModal({ batchId, itemName, remainingQty, unitCost, unit })
       </div>
 
       <div class="field-group">
+        <label class="field-label" for="sh-type">领用/损耗分类（仅烂果损耗计入综合损耗率）</label>
+        <select id="sh-type" class="field-input">
+          <option value="SPOILAGE">自然腐烂损耗 (SPOILAGE)</option>
+          <option value="SAMPLING">切配试吃营销 (SAMPLING)</option>
+          <option value="STAFF_PERK">员工福利 (STAFF_PERK)</option>
+        </select>
+      </div>
+
+      <div class="field-group">
         <label class="field-label" for="sh-reason">报损原因</label>
         <input id="sh-reason" type="text" class="field-input" value="熟度过高/挑拣烂果报损" />
       </div>
@@ -1150,6 +1172,7 @@ function openShrinkageModal({ batchId, itemName, remainingQty, unitCost, unit })
           batch_id: batchId,
           loss_qty: Number(qtyInp.value || 0),
           loss_date: document.getElementById("sh-date").value,
+          loss_type: document.getElementById("sh-type")?.value || "SPOILAGE",
           reason: document.getElementById("sh-reason").value,
         },
       });
@@ -1327,10 +1350,18 @@ async function renderPnlSubView(slot) {
 
               <div class="py-3 flex items-center justify-between">
                 <div>
-                  <span class="font-semibold">3. 减：本月烂果报损金额</span>
-                  <div class="text-xs mt-0.5" style="color: var(--ink-muted);">按各批次实际进货单价自动折算</div>
+                  <span class="font-semibold">3. 减：本月烂果损耗成本</span>
+                  <div class="text-xs mt-0.5" style="color: var(--ink-muted);">仅含自然腐烂损耗（不混入切配试吃营销）</div>
                 </div>
                 <span class="num font-semibold" style="color: var(--crimson-ink);">-${fmtMoney(pnl.shrinkage_loss)}</span>
+              </div>
+
+              <div class="py-3 flex items-center justify-between">
+                <div>
+                  <span class="font-semibold">3b. 减：试吃营销与员工福利成本</span>
+                  <div class="text-xs num mt-0.5" style="color: var(--ink-muted);">试吃营销 ${fmtMoney(pnl.sampling_marketing_cost || 0)} · 员工福利 ${fmtMoney(pnl.staff_perk_cost || 0)}</div>
+                </div>
+                <span class="num font-semibold" style="color: var(--amber-ink);">-${fmtMoney((pnl.sampling_marketing_cost || 0) + (pnl.staff_perk_cost || 0))}</span>
               </div>
 
               <div class="py-3 flex items-center justify-between">
@@ -1415,14 +1446,16 @@ export async function renderSettingsView() {
 
   const canCfgEdit = hasPerm("settings:edit");
   const canCfgBackup = hasPerm("settings:backup");
-  const [data, updStatus, healthDetail] = await Promise.all([
+  const [data, updStatus, healthDetail, whConfig, whLogsData] = await Promise.all([
     apiRequest("/api/settings"),
     apiRequest("/api/system/update/status").catch(() => null),
     apiRequest("/api/system/health-detail").catch(() => null),
+    apiRequest("/api/system/webhook/config").catch(() => null),
+    apiRequest("/api/system/webhook/logs").catch(() => null),
   ]);
   const s = data.settings;
   const upd = updStatus || {
-    app_version: "4.0.0",
+    app_version: "4.1.0",
     is_git_repo: false,
     branch: s.update_branch || "main",
     local_commit_short: "未知",
@@ -1571,7 +1604,7 @@ export async function renderSettingsView() {
         </div>
       </div>
 
-      <!-- System Health & Auto Backup Panel (v4.0.0) -->
+      <!-- System Health & Auto Backup Panel (v4.1.0) -->
       ${healthDetail ? `
       <div class="panel p-6 flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle);">
@@ -1606,6 +1639,91 @@ export async function renderSettingsView() {
         <div class="text-xs num" style="color: var(--ink-secondary);">
           最近一次自动备份：${healthDetail.last_auto_backup_at ? `${escapeHtml(healthDetail.last_auto_backup_at)}（${escapeHtml(healthDetail.last_auto_backup_file)}）` : "尚未触发自动备份，可点击右上角按钮立即生成"}
         </div>
+      </div>
+      ` : ""}
+
+      <!-- Weather & Webhook Push Bot Panel (v4.1.0) -->
+      ${whConfig ? `
+      <div class="panel p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle);">
+          <div class="flex items-center gap-2">
+            <h3 class="text-base font-bold m-0">天气坐标与 Webhook 机器人主动推送</h3>
+            <span class="badge ${whConfig.webhook_enabled ? "badge-emerald" : "badge-neutral"}">${whConfig.webhook_enabled ? "已开启推送" : "未开启"}</span>
+          </div>
+          ${canCfgEdit ? `<button type="button" id="btn-wh-test" class="btn btn-sm btn-outline">${icon("message", 14)}<span>发送测试消息</span></button>` : ""}
+        </div>
+        <form id="wh-config-form" class="flex flex-col gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="field-group">
+              <label class="field-label">天气城市</label>
+              <input id="wh-city" type="text" class="field-input" value="${escapeHtml(whConfig.weather_city || "常州")}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">纬度 (lat)</label>
+              <input id="wh-lat" type="number" step="0.0001" class="field-input num" value="${escapeHtml(whConfig.weather_lat ?? 31.8112)}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label">经度 (lon)</label>
+              <input id="wh-lon" type="number" step="0.0001" class="field-input num" value="${escapeHtml(whConfig.weather_lon ?? 119.9741)}" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t" style="border-color: var(--border-subtle);">
+            <div class="field-group">
+              <label class="field-label">推送平台</label>
+              <select id="wh-platform" class="field-input">
+                <option value="wecom" ${whConfig.webhook_platform === "wecom" ? "selected" : ""}>企业微信 (Markdown)</option>
+                <option value="feishu" ${whConfig.webhook_platform === "feishu" ? "selected" : ""}>飞书 (Text)</option>
+                <option value="dingtalk" ${whConfig.webhook_platform === "dingtalk" ? "selected" : ""}>钉钉 (Markdown)</option>
+              </select>
+            </div>
+            <div class="field-group sm:col-span-2">
+              <label class="field-label">Webhook URL（异步发送，超时 5 秒，不阻塞主业务）</label>
+              <input id="wh-url" type="url" class="field-input num text-xs" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." value="${escapeHtml(whConfig.webhook_url || "")}" />
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-4 text-xs">
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input id="wh-enabled" type="checkbox" ${whConfig.webhook_enabled ? "checked" : ""} />
+              <span class="font-bold">启用 Webhook 推送</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input id="wh-on-apr" type="checkbox" ${whConfig.webhook_on_approval ? "checked" : ""} />
+              <span>OA 报销/报损申请实时推送</span>
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input id="wh-m-on" type="checkbox" ${whConfig.webhook_morning_enabled ? "checked" : ""} />
+              <span>早报</span>
+              <input id="wh-m-time" type="time" class="field-input num text-xs" style="width: 100px; padding: 3px 6px;" value="${escapeHtml(whConfig.webhook_morning_time || "08:00")}" />
+            </label>
+            <label class="inline-flex items-center gap-2 cursor-pointer">
+              <input id="wh-e-on" type="checkbox" ${whConfig.webhook_evening_enabled ? "checked" : ""} />
+              <span>晚报</span>
+              <input id="wh-e-time" type="time" class="field-input num text-xs" style="width: 100px; padding: 3px 6px;" value="${escapeHtml(whConfig.webhook_evening_time || "22:00")}" />
+            </label>
+          </div>
+
+          ${canCfgEdit ? `<div class="flex justify-end"><button type="submit" class="btn btn-primary">保存天气与推送配置</button></div>` : ""}
+        </form>
+        ${(whLogsData?.logs || []).length ? `
+          <div class="table-scroll" style="max-height: 160px; overflow-y: auto;">
+            <table class="data-table">
+              <thead><tr><th>时间</th><th>场景</th><th>平台</th><th>状态</th><th>详情</th></tr></thead>
+              <tbody>
+                ${whLogsData.logs.slice(0, 10).map((lg) => `
+                  <tr>
+                    <td class="num text-xs">${escapeHtml(lg.created_at)}</td>
+                    <td class="text-xs">${escapeHtml(lg.event_type)}</td>
+                    <td class="text-xs">${escapeHtml(lg.platform)}</td>
+                    <td><span class="badge ${lg.status === "ok" ? "badge-emerald" : "badge-crimson"}">${escapeHtml(lg.status)}</span></td>
+                    <td class="text-xs">${escapeHtml(lg.detail || "-")}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        ` : ""}
       </div>
       ` : ""}
 
@@ -1890,6 +2008,48 @@ export async function renderSettingsView() {
     } catch (err) {
       toast(err.message || "触发自动备份失败", "error");
       btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#wh-config-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await apiRequest("/api/system/webhook/config", {
+        method: "PUT",
+        body: {
+          weather_city: root.querySelector("#wh-city").value.trim() || "常州",
+          weather_lat: Number(root.querySelector("#wh-lat").value || 31.8112),
+          weather_lon: Number(root.querySelector("#wh-lon").value || 119.9741),
+          webhook_platform: root.querySelector("#wh-platform").value,
+          webhook_url: root.querySelector("#wh-url").value.trim(),
+          webhook_enabled: Boolean(root.querySelector("#wh-enabled").checked),
+          webhook_on_approval: Boolean(root.querySelector("#wh-on-apr").checked),
+          webhook_morning_enabled: Boolean(root.querySelector("#wh-m-on").checked),
+          webhook_morning_time: root.querySelector("#wh-m-time").value || "08:00",
+          webhook_evening_enabled: Boolean(root.querySelector("#wh-e-on").checked),
+          webhook_evening_time: root.querySelector("#wh-e-time").value || "22:00",
+        },
+      });
+      toast("已保存天气坐标与 Webhook 推送配置", "ok");
+      await renderSettingsView();
+    } catch (err) {
+      toast(err.message || "保存失败", "error");
+    }
+  });
+
+  root.querySelector("#btn-wh-test")?.addEventListener("click", async () => {
+    try {
+      const res = await apiRequest("/api/system/webhook/test", {
+        method: "POST",
+        body: {
+          webhook_platform: root.querySelector("#wh-platform")?.value || "wecom",
+          webhook_url: root.querySelector("#wh-url")?.value.trim() || "",
+        },
+      });
+      toast(res.ok ? "测试消息发送成功！" : `发送未成功：${res.detail}`, res.ok ? "ok" : "warn", 5000);
+      await renderSettingsView();
+    } catch (err) {
+      toast(err.message || "测试发送失败", "error");
     }
   });
 }

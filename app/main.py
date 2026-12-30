@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -109,6 +109,36 @@ from app.v4_engine import (
     update_knowledge_doc,
     update_stocktake_items,
     update_supplier,
+)
+from app.v41_engine import (
+    count_b2b_alerts,
+    create_b2b_receivable,
+    create_crm_customer,
+    delete_b2b_receivable,
+    delete_crm_customer,
+    generate_clearance_copy,
+    get_clearance_candidates,
+    list_b2b_receivables,
+    list_crm_customers,
+    match_crm_by_food,
+    record_b2b_payment,
+    save_clearance_price,
+    update_b2b_receivable,
+    update_crm_customer,
+    build_cold_chain_excel,
+    create_cold_chain_log,
+    delete_cold_chain_log,
+    list_cold_chain_logs,
+    list_health_cert_alerts,
+    create_marketing_event,
+    delete_marketing_event,
+    get_weather_forecast,
+    list_marketing_events,
+    send_webhook_notification,
+    create_commission_sale,
+    delete_commission_sale,
+    get_commission_overview,
+    update_commission_rules,
 )
 
 from app.database import (
@@ -397,6 +427,7 @@ class ShrinkageCreateReq(BaseModel):
     batch_id: int
     loss_qty: float = Field(gt=0.0)
     loss_date: str | None = None
+    loss_type: str = Field(default="SPOILAGE", pattern="^(SPOILAGE|SAMPLING|STAFF_PERK)$")
     reason: str = "熟度过高/磕碰烂果"
 
 
@@ -1411,12 +1442,13 @@ def api_record_shrinkage(req: ShrinkageCreateReq, request: Request) -> dict[str,
         cur = conn.execute(
             """
             INSERT INTO shrinkage_records (
-                batch_id, item_name, loss_qty, unit_cost, loss_amount, loss_date, reason, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                batch_id, item_name, loss_qty, unit_cost, loss_amount, loss_date, loss_type, reason, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (req.batch_id, batch["item_name"], loss_qty, unit_cost, loss_amount, loss_date, req.reason.strip(), now_str()),
+            (req.batch_id, batch["item_name"], loss_qty, unit_cost, loss_amount, loss_date, req.loss_type, req.reason.strip(), now_str()),
         )
-        _audit(conn, request, "inventory", "shrinkage_create", batch["item_name"], f"报损 {loss_qty}{batch['unit']}（{req.reason.strip() or '烂果挑拣'}）")
+        ltype_label = {"SPOILAGE": "烂果损耗", "SAMPLING": "试吃营销", "STAFF_PERK": "员工福利"}.get(req.loss_type, "烂果损耗")
+        _audit(conn, request, "inventory", "shrinkage_create", batch["item_name"], f"{ltype_label} {loss_qty}{batch['unit']}（{req.reason.strip() or '记录'}）")
         record = dict(conn.execute("SELECT * FROM shrinkage_records WHERE id = ?", (cur.lastrowid,)).fetchone())
         if not _is_fin_visible(request):
             record["unit_cost"] = None
@@ -1498,7 +1530,9 @@ def api_export_pnl_csv(month: str = "") -> Response:
     writer.writerow(["2. 减：本月进货总成本", f"{pnl['purchase_cost']['total']:.2f}", f"食品进货台账 {pnl['purchase_cost'].get('purchase_ledger_total', 0):.2f} / 批次库 {pnl['purchase_cost'].get('inventory_batch_total', 0):.2f}"])
     for cat_name, cat_val in pnl["purchase_cost"]["by_category"].items():
         writer.writerow([f"   - {cat_name}批次成本", f"{cat_val:.2f}", ""])
-    writer.writerow(["3. 减：本月烂果报损金额", f"{pnl['shrinkage_loss']:.2f}", "按对应批次进货单价折算"])
+    writer.writerow(["3. 减：本月烂果损耗成本", f"{pnl['shrinkage_loss']:.2f}", "仅含自然腐烂损耗 SPOILAGE"])
+    writer.writerow(["   - 试吃营销成本", f"{pnl.get('sampling_marketing_cost', 0.0):.2f}", "切配试吃引流 SAMPLING"])
+    writer.writerow(["   - 员工福利成本", f"{pnl.get('staff_perk_cost', 0.0):.2f}", "STAFF_PERK"])
     exp = pnl["expenses"]
     writer.writerow(["4. 减：本月固定开支合计", f"{pnl['fixed_expenses_total']:.2f}", ""])
     writer.writerow(["   - 房租摊销", f"{exp['rent']:.2f}", "月度摊销"])
@@ -1672,8 +1706,9 @@ def api_purchase_ledger_create(request: Request, payload: dict[str, Any] = Body(
             f"{record['foodName']} ({record['purchaseDate']})",
             f"新增进货台账：{record['supplier']} / {record['foodName']} {record['quantity']}{record['spec']} ¥{record['amount']:.2f}",
         )
+        crm_matches = match_crm_by_food(conn, _req_user(request), record["foodName"], record.get("variety", ""))
         out_rec = record if _is_fin_visible(request) else mask_purchase_record(record)
-        return {"ok": True, "record": out_rec, "message": "保存成功"}
+        return {"ok": True, "record": out_rec, "crm_matches": crm_matches, "message": "保存成功"}
 
 
 @app.put("/api/purchase-ledger/records/{record_id}")
@@ -1956,6 +1991,8 @@ class AdminUserCreateReq(BaseModel):
     must_change_password: bool = False
     hourly_rate: float = Field(default=0.0, ge=0.0)
     allow_trusted_device: bool = False
+    health_cert_no: str = ""
+    health_cert_expiry: str = ""
     note: str = ""
 
 
@@ -1968,6 +2005,8 @@ class AdminUserUpdateReq(BaseModel):
     must_change_password: bool | None = None
     hourly_rate: float | None = Field(default=None, ge=0.0)
     allow_trusted_device: bool | None = None
+    health_cert_no: str | None = None
+    health_cert_expiry: str | None = None
     note: str | None = None
 
 
@@ -2143,6 +2182,12 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
         if is_admin or "gifts:view" in perms:
             gifts_urgent_count = count_urgent_gift_orders(conn)
 
+        b2b_alerts = {"overdue": 0, "due_soon": 0, "total": 0}
+        if is_admin or "ar:view" in perms:
+            b2b_alerts = count_b2b_alerts(conn)
+
+        cert_alerts = list_health_cert_alerts(conn, within_days=30)
+
     db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
     return {
         "shop_name": settings.get("shop_name", "TATA果物商店"),
@@ -2156,6 +2201,9 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
             "fruit_expiring": fruit_expiring,
             "snack_urgent": snack_urgent,
             "gifts_urgent_count": gifts_urgent_count,
+            "b2b_alert_count": b2b_alerts["total"],
+            "b2b_overdue_count": b2b_alerts["overdue"],
+            "health_cert_expiring_count": cert_alerts["expiring_count"],
             **oa_badges,
         },
     }
@@ -2198,6 +2246,8 @@ def api_admin_create_user(req: AdminUserCreateReq, request: Request) -> dict[str
                 must_change_password=req.must_change_password,
                 hourly_rate=req.hourly_rate,
                 allow_trusted_device=req.allow_trusted_device,
+                health_cert_no=req.health_cert_no,
+                health_cert_expiry=req.health_cert_expiry,
                 note=req.note,
                 actor_username=actor["username"],
                 client_ip=ip,
@@ -2224,6 +2274,8 @@ def api_admin_update_user(user_id: int, req: AdminUserUpdateReq, request: Reques
                 must_change_password=req.must_change_password,
                 hourly_rate=req.hourly_rate,
                 allow_trusted_device=req.allow_trusted_device,
+                health_cert_no=req.health_cert_no,
+                health_cert_expiry=req.health_cert_expiry,
                 note=req.note,
                 actor_user_id=int(actor["id"]),
                 actor_username=actor["username"],
@@ -2587,7 +2639,7 @@ def api_oa_approvals(request: Request, status: str = "") -> dict[str, Any]:
 
 
 @app.post("/api/oa/approvals", status_code=201)
-async def api_oa_approval_create(request: Request) -> dict[str, Any]:
+async def api_oa_approval_create(request: Request, background_tasks: BackgroundTasks) -> dict[str, Any]:
     ct = request.headers.get("content-type", "")
     photo_path = ""
     if "multipart/form-data" in ct or "application/x-www-form-urlencoded" in ct:
@@ -2634,6 +2686,15 @@ async def api_oa_approval_create(request: Request) -> dict[str, Any]:
                 actor_user=_req_user(request),
                 client_ip=_client_ip(request),
             )
+            st_wh = get_settings(conn)
+            if st_wh.get("webhook_enabled") and st_wh.get("webhook_on_approval", True) and str(st_wh.get("webhook_url") or "").strip():
+                actor = _req_user(request)
+                background_tasks.add_task(
+                    send_webhook_notification,
+                    "approval",
+                    "🔔 新的 OA 审批待处理",
+                    f"申请人：{actor.get('display_name') or actor.get('username')}\n类型：{approval_type}\n事项：{title}\n金额：¥{amount:.2f}\n说明：{description or '无'}",
+                )
             return {"ok": True, "item": item}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2946,3 +3007,316 @@ def api_system_auto_backup_run(request: Request) -> dict[str, Any]:
         actor_user=_req_user(request),
         client_ip=_client_ip(request),
     )
+
+
+# -------------------- v4.1.0 Phase 1: B2B A/R, Clearance & CRM --------------------
+
+
+@app.get("/api/b2b/receivables")
+def api_b2b_list(status: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_b2b_receivables(conn, status=status)
+
+
+@app.post("/api/b2b/receivables", status_code=201)
+def api_b2b_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = create_b2b_receivable(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "receivable": rec}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/b2b/receivables/{receivable_id}")
+def api_b2b_update(receivable_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = update_b2b_receivable(conn, _req_user(request), receivable_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "receivable": rec}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/b2b/receivables/{receivable_id}/payments")
+def api_b2b_payment(receivable_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = record_b2b_payment(conn, _req_user(request), receivable_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "receivable": rec}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/b2b/receivables/{receivable_id}")
+def api_b2b_delete(receivable_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_b2b_receivable(conn, _req_user(request), receivable_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/clearance/candidates")
+def api_clearance_candidates(request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        return get_clearance_candidates(conn, _req_user(request))
+
+
+@app.put("/api/clearance/price")
+def api_clearance_save_price(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return save_clearance_price(
+                conn,
+                _req_user(request),
+                item_key=str(payload.get("item_key") or ""),
+                clearance_price=float(payload.get("clearance_price") or 0.0),
+                tier_mode=str(payload.get("tier_mode") or "custom"),
+                client_ip=_client_ip(request),
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/clearance/copy")
+def api_clearance_copy(request: Request, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    with get_db() as conn:
+        return generate_clearance_copy(
+            conn,
+            _req_user(request),
+            selected_items=payload.get("items"),
+            intro=str(payload.get("intro") or ""),
+            pickup_time=str(payload.get("pickup_time") or ""),
+        )
+
+
+@app.get("/api/crm/customers")
+def api_crm_list(request: Request, search: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_crm_customers(conn, _req_user(request), search=search)
+
+
+@app.get("/api/crm/match")
+def api_crm_match(request: Request, food_name: str = "", variety: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        matches = match_crm_by_food(conn, _req_user(request), food_name=food_name, variety=variety)
+        return {"matches": matches, "count": len(matches)}
+
+
+@app.post("/api/crm/customers", status_code=201)
+def api_crm_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            cust = create_crm_customer(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "customer": cust}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/crm/customers/{customer_id}")
+def api_crm_update(customer_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            cust = update_crm_customer(conn, _req_user(request), customer_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "customer": cust}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/crm/customers/{customer_id}")
+def api_crm_delete(customer_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_crm_customer(conn, _req_user(request), customer_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# -------------------- v4.1.0 Phase 2: Cold Chain & Health Certs --------------------
+
+
+@app.get("/api/oa/cold-chain")
+def api_cold_chain_list(month: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_cold_chain_logs(conn, month=month)
+
+
+@app.post("/api/oa/cold-chain", status_code=201)
+def api_cold_chain_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = create_cold_chain_log(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "log": rec}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/oa/cold-chain/{log_id}")
+def api_cold_chain_delete(log_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_cold_chain_log(conn, _req_user(request), log_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/oa/health-certs")
+def api_health_certs(within_days: int = 30) -> dict[str, Any]:
+    with get_db() as conn:
+        return list_health_cert_alerts(conn, within_days=within_days)
+
+
+@app.get("/api/oa/cold-chain/export.xlsx")
+def api_cold_chain_export(month: str = "") -> Response:
+    with get_db() as conn:
+        data, filename = build_cold_chain_excel(conn, month=month)
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# -------------------- v4.1.0 Phase 3: Advisor & Webhook Bot --------------------
+
+
+@app.get("/api/advisor/overview")
+def api_advisor_overview(refresh: bool = False) -> dict[str, Any]:
+    with get_db() as conn:
+        weather = get_weather_forecast(conn, force_refresh=refresh)
+        events = list_marketing_events(conn)
+    return {
+        "weather": weather,
+        "events": events,
+        "upcoming_events": [e for e in events if e.get("is_upcoming")],
+    }
+
+
+@app.get("/api/advisor/events")
+def api_advisor_events_list() -> dict[str, Any]:
+    with get_db() as conn:
+        return {"events": list_marketing_events(conn)}
+
+
+@app.post("/api/advisor/events", status_code=201)
+def api_advisor_events_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            ev = create_marketing_event(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "event": ev}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/advisor/events/{event_id}")
+def api_advisor_events_delete(event_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_marketing_event(conn, _req_user(request), event_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/system/webhook/config")
+def api_webhook_config_get() -> dict[str, Any]:
+    with get_db() as conn:
+        s = get_settings(conn)
+    return {
+        "weather_city": s.get("weather_city", "常州"),
+        "weather_lat": float(s.get("weather_lat", 31.8112)),
+        "weather_lon": float(s.get("weather_lon", 119.9741)),
+        "webhook_enabled": bool(s.get("webhook_enabled", False)),
+        "webhook_platform": s.get("webhook_platform", "wecom"),
+        "webhook_url": s.get("webhook_url", ""),
+        "webhook_on_approval": bool(s.get("webhook_on_approval", True)),
+        "webhook_morning_enabled": bool(s.get("webhook_morning_enabled", True)),
+        "webhook_morning_time": s.get("webhook_morning_time", "08:00"),
+        "webhook_evening_enabled": bool(s.get("webhook_evening_enabled", True)),
+        "webhook_evening_time": s.get("webhook_evening_time", "22:00"),
+    }
+
+
+@app.put("/api/system/webhook/config")
+def api_webhook_config_put(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    allowed = {
+        "weather_city",
+        "weather_lat",
+        "weather_lon",
+        "webhook_enabled",
+        "webhook_platform",
+        "webhook_url",
+        "webhook_on_approval",
+        "webhook_morning_enabled",
+        "webhook_morning_time",
+        "webhook_evening_enabled",
+        "webhook_evening_time",
+    }
+    updates = {k: v for k, v in payload.items() if k in allowed}
+    if "webhook_platform" in updates and str(updates["webhook_platform"]) not in ("wecom", "feishu", "dingtalk"):
+        raise HTTPException(status_code=400, detail="平台仅支持 wecom / feishu / dingtalk")
+    with get_db() as conn:
+        s = update_settings(conn, updates)
+        _audit(conn, request, "settings", "update_webhook_config", "webhook", f"更新天气坐标与 Webhook 推送配置（启用={bool(s.get('webhook_enabled'))}）")
+    return {"ok": True, "config": {k: s.get(k) for k in allowed}}
+
+
+@app.post("/api/system/webhook/test")
+def api_webhook_test(request: Request, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    url = str(payload.get("webhook_url") or "").strip()
+    pf = str(payload.get("webhook_platform") or "").strip()
+    res = send_webhook_notification(
+        "manual_test",
+        "🍊 TATA果物商店 机器人测试消息",
+        f"发送时间：{now_str()}\n状态：Webhook 异步通知链路测试正常。",
+        webhook_url_override=url,
+        platform_override=pf,
+    )
+    return res
+
+
+@app.get("/api/system/webhook/logs")
+def api_webhook_logs() -> dict[str, Any]:
+    with get_db() as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM webhook_logs ORDER BY id DESC LIMIT 30").fetchall()]
+    return {"logs": rows}
+
+
+# -------------------- v4.1.0 Phase 4: Sales Commission Leaderboard --------------------
+
+
+@app.get("/api/oa/commissions")
+def api_oa_commissions(request: Request, month: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return get_commission_overview(conn, _req_user(request), month=month)
+
+
+@app.put("/api/oa/commissions/rules")
+def api_oa_commissions_rules(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rules = update_commission_rules(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "rules": rules}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/oa/commissions/sales", status_code=201)
+def api_oa_commissions_sale_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            rec = create_commission_sale(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "sale": rec}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/oa/commissions/sales/{sale_id}")
+def api_oa_commissions_sale_delete(sale_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_commission_sale(conn, _req_user(request), sale_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc

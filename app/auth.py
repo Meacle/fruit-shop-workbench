@@ -117,6 +117,25 @@ PERMISSION_TREE: list[dict[str, Any]] = [
         ],
     },
     {
+        "module": "ar",
+        "label": "B2B 团购应收账款",
+        "description": "仅管理员与财务可见：医院科室/企事业单位挂账单、分次核销回款与逾期预警",
+        "permissions": [
+            {"key": "ar:view", "label": "查看 B2B 应收账款"},
+            {"key": "ar:edit", "label": "录入挂账 / 核销回款 / 删除"},
+        ],
+    },
+    {
+        "module": "crm",
+        "label": "轻量熟客档案 (CRM)",
+        "description": "记录熟客偏好水果标签与忌口，进货自动匹配提醒；普通员工手机号自动脱敏",
+        "permissions": [
+            {"key": "crm:view", "label": "查看熟客档案与到货匹配"},
+            {"key": "crm:edit", "label": "新增 / 修改熟客"},
+            {"key": "crm:delete", "label": "删除熟客"},
+        ],
+    },
+    {
         "module": "settlement",
         "label": "每日打烊对账",
         "description": "四渠道收款录入、小程序报表导入与日毛利核算",
@@ -192,6 +211,8 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "gifts:view",
             "gifts:edit",
             "labels:view",
+            "crm:view",
+            "crm:edit",
             "settlement:view",
             "settlement:edit",
             "inventory:view",
@@ -217,6 +238,8 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "snacks:export",
             "gifts:view",
             "labels:view",
+            "crm:view",
+            "crm:edit",
             "inventory:view",
             "inventory:edit",
         ],
@@ -225,7 +248,7 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "finance",
         "role": "staff",
         "label": "财务 / 对账",
-        "description": "默认开启成本与毛利查看权限；负责进货台账、礼盒核算、打烊对账与月度经营损益表",
+        "description": "默认开启成本与毛利查看权限；负责进货台账、礼盒核算、B2B 应收账款、打烊对账与月度经营损益表",
         "permissions": [
             "view_cost_and_margin",
             "oa:view",
@@ -233,6 +256,10 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "purchase:view",
             "purchase:export",
             "gifts:view",
+            "ar:view",
+            "ar:edit",
+            "crm:view",
+            "crm:edit",
             "settlement:view",
             "settlement:edit",
             "pnl:view",
@@ -244,7 +271,7 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "viewer",
         "role": "staff",
         "label": "只读访客",
-        "description": "默认脱敏成本毛利；仅查看我的工作台、行情、标准配方、零食、礼盒、打印中心与水果批次",
+        "description": "默认脱敏成本毛利；仅查看我的工作台、行情、标准配方、零食、礼盒、熟客、打印中心与水果批次",
         "permissions": [
             "oa:view",
             "dashboard:view",
@@ -253,6 +280,7 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "snacks:view",
             "gifts:view",
             "labels:view",
+            "crm:view",
             "inventory:view",
         ],
     },
@@ -473,6 +501,17 @@ def mask_suppliers_overview(data: dict[str, Any]) -> dict[str, Any]:
         out["summary"]["overpriced_count"] = None
     out["financial_masked"] = True
     return out
+
+
+def mask_phone(phone: str) -> str:
+    raw = str(phone or "").strip()
+    if not raw:
+        return ""
+    if len(raw) >= 7:
+        return raw[:3] + "****" + raw[-4:]
+    if len(raw) >= 3:
+        return raw[0] + "*" * (len(raw) - 2) + raw[-1]
+    return "****"
 
 
 def mask_stocktake_session(data: dict[str, Any]) -> dict[str, Any]:
@@ -814,6 +853,8 @@ def serialize_user(row: sqlite3.Row, active_sessions: int = 0) -> dict[str, Any]
         "must_change_password": bool(row["must_change_password"]),
         "hourly_rate": hourly_rate,
         "allow_trusted_device": allow_trusted,
+        "health_cert_no": str(row["health_cert_no"] or "") if "health_cert_no" in keys else "",
+        "health_cert_expiry": str(row["health_cert_expiry"] or "") if "health_cert_expiry" in keys else "",
         "note": row["note"] or "",
         "last_login_at": row["last_login_at"] or "",
         "created_at": row["created_at"] or "",
@@ -1092,6 +1133,8 @@ def create_user(
     must_change_password: bool = False,
     hourly_rate: float = 0.0,
     allow_trusted_device: bool = False,
+    health_cert_no: str = "",
+    health_cert_expiry: str = "",
     note: str = "",
     actor_username: str = "admin",
     client_ip: str = "",
@@ -1115,8 +1158,8 @@ def create_user(
         INSERT INTO users (
             username, display_name, password_hash, role, role_label,
             permissions_json, is_active, must_change_password, hourly_rate, allow_trusted_device,
-            note, last_login_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+            health_cert_no, health_cert_expiry, note, last_login_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
         """,
         (
             username,
@@ -1129,6 +1172,8 @@ def create_user(
             1 if must_change_password else 0,
             safe_rate,
             1 if safe_trusted else 0,
+            str(health_cert_no or "").strip()[:64],
+            str(health_cert_expiry or "").strip()[:20],
             str(note or "").strip()[:200],
             ts,
             ts,
@@ -1159,6 +1204,8 @@ def update_user(
     must_change_password: bool | None = None,
     hourly_rate: float | None = None,
     allow_trusted_device: bool | None = None,
+    health_cert_no: str | None = None,
+    health_cert_expiry: str | None = None,
     note: str | None = None,
     actor_user_id: int,
     actor_username: str,
@@ -1207,6 +1254,16 @@ def update_user(
     new_rate = round(max(0.0, float(hourly_rate)), 2) if hourly_rate is not None else round(float(row["hourly_rate"] or 0.0), 2)
     old_trusted = bool(row["allow_trusted_device"])
     new_trusted = (bool(allow_trusted_device) if allow_trusted_device is not None else old_trusted) and new_role != "admin"
+    new_cert_no = (
+        str(health_cert_no).strip()[:64]
+        if health_cert_no is not None
+        else (str(row["health_cert_no"] or "") if "health_cert_no" in row.keys() else "")
+    )
+    new_cert_exp = (
+        str(health_cert_expiry).strip()[:20]
+        if health_cert_expiry is not None
+        else (str(row["health_cert_expiry"] or "") if "health_cert_expiry" in row.keys() else "")
+    )
     new_note = str(note).strip()[:200] if note is not None else (row["note"] or "")
     ts = now_str()
 
@@ -1215,7 +1272,7 @@ def update_user(
         UPDATE users
         SET display_name = ?, role = ?, role_label = ?, permissions_json = ?,
             is_active = ?, must_change_password = ?, hourly_rate = ?, allow_trusted_device = ?,
-            note = ?, updated_at = ?
+            health_cert_no = ?, health_cert_expiry = ?, note = ?, updated_at = ?
         WHERE id = ?
         """,
         (
@@ -1227,6 +1284,8 @@ def update_user(
             1 if new_must_change else 0,
             new_rate,
             1 if new_trusted else 0,
+            new_cert_no,
+            new_cert_exp,
             new_note,
             ts,
             int(user_id),
@@ -1524,6 +1583,65 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
         return ("oa:manage",)
     if p == "/api/reports/daily-brief" and m == "GET":
         return ("dashboard:view", "settlement:view", "oa:manage")
+
+    # v4.1.0 Phase 1: B2B A/R, Evening Clearance & Lightweight CRM
+    if p == "/api/b2b/receivables" and m == "GET":
+        return ("ar:view",)
+    if p == "/api/b2b/receivables" and m == "POST":
+        return ("ar:edit",)
+    if re.match(r"^/api/b2b/receivables/\d+$", p) and m in ("PUT", "DELETE"):
+        return ("ar:edit",)
+    if re.match(r"^/api/b2b/receivables/\d+/payments$", p) and m == "POST":
+        return ("ar:edit",)
+
+    if p in ("/api/clearance/candidates", "/api/clearance/copy") and m in ("GET", "POST"):
+        return ("dashboard:view", "inventory:view", "snacks:view", "oa:view")
+    if p == "/api/clearance/price" and m == "PUT":
+        return ("inventory:edit", "snacks:edit", "oa:manage")
+
+    if p in ("/api/crm/customers", "/api/crm/match") and m == "GET":
+        return ("crm:view", "purchase:view")
+    if p == "/api/crm/customers" and m == "POST":
+        return ("crm:edit",)
+    if re.match(r"^/api/crm/customers/\d+$", p):
+        if m == "PUT":
+            return ("crm:edit",)
+        if m == "DELETE":
+            return ("crm:delete",)
+
+    # v4.1.0 Phase 2: Cold Chain & Health Certs
+    if p in ("/api/oa/cold-chain", "/api/oa/health-certs") and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/cold-chain" and m == "POST":
+        return "AUTH_ANY"
+    if re.match(r"^/api/oa/cold-chain/\d+$", p) and m == "DELETE":
+        return ("oa:manage",)
+    if p == "/api/oa/cold-chain/export.xlsx" and m == "GET":
+        return ("oa:manage", "inventory:view", "settings:view")
+
+    # v4.1.0 Phase 3: Weather Advisor, Marketing Calendar & Webhook Bot
+    if p in ("/api/advisor/overview", "/api/advisor/events") and m == "GET":
+        return ("dashboard:view", "oa:view")
+    if p == "/api/advisor/events" and m == "POST":
+        return ("oa:manage", "settings:edit")
+    if re.match(r"^/api/advisor/events/\d+$", p) and m == "DELETE":
+        return ("oa:manage", "settings:edit")
+    if p in ("/api/system/webhook/config", "/api/system/webhook/logs") and m == "GET":
+        return ("settings:view",)
+    if p == "/api/system/webhook/config" and m == "PUT":
+        return ("settings:edit",)
+    if p == "/api/system/webhook/test" and m == "POST":
+        return ("settings:edit",)
+
+    # v4.1.0 Phase 4: Sales Commission Leaderboard
+    if p == "/api/oa/commissions" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/commissions/rules" and m == "PUT":
+        return ("oa:manage",)
+    if p == "/api/oa/commissions/sales" and m == "POST":
+        return ("oa:manage", "snacks:edit", "gifts:edit", "settlement:edit")
+    if re.match(r"^/api/oa/commissions/sales/\d+$", p) and m == "DELETE":
+        return ("oa:manage",)
 
     # Settlements
     if p in ("/api/settlements/preview", "/api/settlements", "/api/settlements/product-costs") and m == "GET":

@@ -1,4 +1,4 @@
-const CACHE_NAME = "tata-wb-v4.0.0";
+const CACHE_NAME = "tata-wb-v4.1.0";
 const OFFLINE_URL = "/static/offline.html";
 
 const PRECACHE_URLS = [
@@ -8,15 +8,15 @@ const PRECACHE_URLS = [
   "/static/icons/icon.svg",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
-  "/static/css/workbench.css?v=4.0.0",
+  "/static/css/workbench.css?v=4.1.0",
   "/static/vendor/tailwind.js",
   "/static/vendor/chart.umd.min.js",
-  "/static/vendor/html5-qrcode.min.js?v=4.0.0",
-  "/static/js/app.js?v=4.0.0",
-  "/static/js/api.js?v=4.0.0",
-  "/static/js/icons.js?v=4.0.0",
-  "/static/js/charts.js?v=4.0.0",
-  "/static/js/state.js?v=4.0.0",
+  "/static/vendor/html5-qrcode.min.js?v=4.1.0",
+  "/static/js/app.js?v=4.1.0",
+  "/static/js/api.js?v=4.1.0",
+  "/static/js/icons.js?v=4.1.0",
+  "/static/js/charts.js?v=4.1.0",
+  "/static/js/state.js?v=4.1.0",
 ];
 
 self.addEventListener("install", (event) => {

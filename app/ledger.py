@@ -668,7 +668,13 @@ def get_dashboard_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 
     week_shrink = float(
         conn.execute(
-            "SELECT COALESCE(SUM(loss_amount), 0.0) FROM shrinkage_records WHERE loss_date BETWEEN ? AND ?",
+            "SELECT COALESCE(SUM(loss_amount), 0.0) FROM shrinkage_records WHERE loss_date BETWEEN ? AND ? AND COALESCE(loss_type, 'SPOILAGE') = 'SPOILAGE'",
+            (week_start, today_str),
+        ).fetchone()[0]
+    )
+    week_sampling = float(
+        conn.execute(
+            "SELECT COALESCE(SUM(loss_amount), 0.0) FROM shrinkage_records WHERE loss_date BETWEEN ? AND ? AND loss_type = 'SAMPLING'",
             (week_start, today_str),
         ).fetchone()[0]
     )
@@ -699,7 +705,7 @@ def get_dashboard_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     shrink_14 = {
         r["loss_date"]: float(r["loss_total"])
         for r in conn.execute(
-            "SELECT loss_date, COALESCE(SUM(loss_amount), 0.0) AS loss_total FROM shrinkage_records WHERE loss_date BETWEEN ? AND ? GROUP BY loss_date",
+            "SELECT loss_date, COALESCE(SUM(loss_amount), 0.0) AS loss_total FROM shrinkage_records WHERE loss_date BETWEEN ? AND ? AND COALESCE(loss_type, 'SPOILAGE') = 'SPOILAGE' GROUP BY loss_date",
             (trend_start_str, today_str),
         ).fetchall()
     }
@@ -752,6 +758,7 @@ def get_dashboard_summary(conn: sqlite3.Connection) -> dict[str, Any]:
             "month_gross_profit": month_gross_profit,
             "month_gross_margin_pct": month_gross_margin_pct,
             "week_shrinkage_cost": round(week_shrink, 2),
+            "week_sampling_cost": round(week_sampling, 2),
             "week_purchase_cost": round(week_purchase, 2),
             "week_shrinkage_rate_pct": week_shrink_rate,
             "shrinkage_warn_threshold_pct": round(warn_ratio * 100, 1),
@@ -843,19 +850,24 @@ def get_monthly_pnl(conn: sqlite3.Connection, month: str) -> dict[str, Any]:
     settlement_goods_cost = round(float(rev.get("goods_cost") or 0.0), 2)
     purchase_total = pl_total if pl_total > 0 else batch_total
 
-    shrinkage_total = round(
-        float(
-            conn.execute(
-                "SELECT COALESCE(SUM(loss_amount), 0.0) FROM shrinkage_records WHERE loss_date BETWEEN ? AND ?",
-                (start_date, end_date),
-            ).fetchone()[0]
-        ),
-        2,
-    )
+    loss_rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(loss_type, ''), 'SPOILAGE') AS ltype, COALESCE(SUM(loss_amount), 0.0) AS amt
+        FROM shrinkage_records
+        WHERE loss_date BETWEEN ? AND ?
+        GROUP BY COALESCE(NULLIF(loss_type, ''), 'SPOILAGE')
+        """,
+        (start_date, end_date),
+    ).fetchall()
+    loss_map = {str(r["ltype"]): round(float(r["amt"] or 0.0), 2) for r in loss_rows}
+    spoilage_total = loss_map.get("SPOILAGE", 0.0)
+    sampling_total = loss_map.get("SAMPLING", 0.0)
+    staff_perk_total = loss_map.get("STAFF_PERK", 0.0)
+    total_loss_and_sampling = round(spoilage_total + sampling_total + staff_perk_total, 2)
 
-    net_profit = round(rev["true_revenue"] - purchase_total - shrinkage_total - fixed_total, 2)
+    net_profit = round(rev["true_revenue"] - purchase_total - total_loss_and_sampling - fixed_total, 2)
     gross_margin_pct = (
-        round(((rev["true_revenue"] - purchase_total - shrinkage_total) / rev["true_revenue"]) * 100.0, 2)
+        round(((rev["true_revenue"] - purchase_total - spoilage_total) / rev["true_revenue"]) * 100.0, 2)
         if rev["true_revenue"] > 0
         else 0.0
     )
@@ -877,7 +889,10 @@ def get_monthly_pnl(conn: sqlite3.Connection, month: str) -> dict[str, Any]:
                 "包材": cost_by_cat.get("包材", 0.0),
             },
         },
-        "shrinkage_loss": shrinkage_total,
+        "shrinkage_loss": spoilage_total,
+        "sampling_marketing_cost": sampling_total,
+        "staff_perk_cost": staff_perk_total,
+        "total_loss_and_sampling": total_loss_and_sampling,
         "expenses": expenses,
         "fixed_expenses_total": fixed_total,
         "net_profit": net_profit,

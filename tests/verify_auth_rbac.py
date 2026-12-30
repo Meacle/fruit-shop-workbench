@@ -77,12 +77,12 @@ def run_auth_rbac_tests() -> None:
                 assert 'id="auth-gate"' in idx.text
                 assert 'class="app-shell hidden"' in idx.text
                 assert 'id="nav-item-admin"' in idx.text
-                assert "?v=4.0.0" in idx.text
+                assert "?v=4.1.0" in idx.text
 
                 st0 = client.get("/api/auth/status").json()
                 assert st0["authenticated"] is False
                 assert st0["show_default_admin_hint"] is True
-                assert st0["app_version"] == "4.0.0"
+                assert st0["app_version"] == "4.1.0"
 
                 health0 = client.get("/api/health").json()
                 assert health0["status"] == "ok" and "db_file" not in health0

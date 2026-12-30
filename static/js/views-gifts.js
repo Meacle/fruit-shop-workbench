@@ -1,6 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.0.0";
-import { icon } from "/static/js/icons.js?v=4.0.0";
-import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=4.0.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
+import { icon } from "/static/js/icons.js?v=4.1.0";
+import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=4.1.0";
+import { renderB2bArSubView, renderCrmSubView } from "/static/js/views-growth.js?v=4.1.0";
 
 const COLUMNS = [
   { key: "PENDING", label: "待配货", badge: "badge-amber" },
@@ -23,6 +24,7 @@ const DELIVERY_LABELS = {
 let mobileFilterStatus = "ALL";
 let cachedOrders = [];
 let cachedRefs = [];
+let cachedStaffOptions = [];
 
 function nextStatusOf(status) {
   const idx = COLUMNS.findIndex((c) => c.key === status);
@@ -116,6 +118,9 @@ function renderOrderCard(order, canEdit, canDel, showFin) {
 
       ${order.internal_note ? `
         <div class="text-[11px] mt-1.5" style="color: var(--ink-secondary);">备注：${escapeHtml(order.internal_note)}</div>
+      ` : ""}
+      ${order.sales_staff_name ? `
+        <div class="text-[11px] mt-1"><span class="badge badge-neutral">经手销售：${escapeHtml(order.sales_staff_name)}</span></div>
       ` : ""}
 
       <div class="mt-3 pt-2 border-t flex flex-wrap gap-1.5" style="border-color: var(--border-subtle);">
@@ -229,9 +234,18 @@ function openGiftOrderModal(order = null) {
         <label class="field-label">贺卡祝福语</label>
         <textarea id="gf-card" rows="2" class="field-input" placeholder="如：生日快乐，平安喜乐，万事胜意"></textarea>
       </div>
-      <div class="field-group">
-        <label class="field-label">内部备注</label>
-        <input id="gf-note" type="text" class="field-input" value="${escapeHtml(order?.internal_note || "")}" placeholder="如：需多放冰袋，丝带选暖橙色" />
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="field-group">
+          <label class="field-label">内部备注</label>
+          <input id="gf-note" type="text" class="field-input" value="${escapeHtml(order?.internal_note || "")}" placeholder="如：需多放冰袋，丝带选暖橙色" />
+        </div>
+        <div class="field-group">
+          <label class="field-label">经手销售员（用于提成激励核算）</label>
+          <select id="gf-sales-staff" class="field-input">
+            <option value="">暂不指定</option>
+            ${cachedStaffOptions.map((u) => `<option value="${u.id}" ${Number(order?.sales_staff_id || 0) === Number(u.id) ? "selected" : ""}>${escapeHtml(u.display_name || u.username)}</option>`).join("")}
+          </select>
+        </div>
       </div>
 
       <div class="flex justify-end gap-2 pt-2">
@@ -297,6 +311,7 @@ function openGiftOrderModal(order = null) {
       items: collectedItems,
       greeting_card: document.getElementById("gf-card").value.trim(),
       internal_note: document.getElementById("gf-note").value.trim(),
+      sales_staff_id: Number(document.getElementById("gf-sales-staff")?.value || 0) || null,
     };
     if (showFin) {
       payload.internal_cost = Number(document.getElementById("gf-cost")?.value || 0);
@@ -324,9 +339,38 @@ export async function renderGiftsView() {
   if (!root) return;
   const canEdit = hasPerm("gifts:edit");
   const canDel = hasPerm("gifts:delete");
+  const canAr = hasPerm("ar:view");
+  const canCrm = hasPerm("crm:view");
   const showFin = canViewFinance();
 
-  root.innerHTML = `<div class="skeleton h-28 mb-4"></div><div class="skeleton h-96"></div>`;
+  const tabBarHtml = `
+    <div class="seg-bar flex-wrap mb-4" role="tablist">
+      <button type="button" class="seg-tab ${state.giftsTab === "kanban" || !["ar", "crm"].includes(state.giftsTab) ? "active" : ""}" data-gf-tab="kanban">1. 定制礼盒看板</button>
+      ${canAr ? `<button type="button" class="seg-tab ${state.giftsTab === "ar" ? "active" : ""}" data-gf-tab="ar">2. B2B 团购挂账</button>` : ""}
+      ${canCrm ? `<button type="button" class="seg-tab ${state.giftsTab === "crm" ? "active" : ""}" data-gf-tab="crm">3. 熟客档案与到货提醒</button>` : ""}
+    </div>
+  `;
+
+  if (state.giftsTab === "ar" && canAr) {
+    root.innerHTML = `<section class="view-enter">${tabBarHtml}<div id="gf-subview-slot"></div></section>`;
+    root.querySelectorAll("[data-gf-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => { state.giftsTab = btn.dataset.gfTab; renderGiftsView(); });
+    });
+    await renderB2bArSubView(document.getElementById("gf-subview-slot"));
+    return;
+  }
+
+  if (state.giftsTab === "crm" && canCrm) {
+    root.innerHTML = `<section class="view-enter">${tabBarHtml}<div id="gf-subview-slot"></div></section>`;
+    root.querySelectorAll("[data-gf-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => { state.giftsTab = btn.dataset.gfTab; renderGiftsView(); });
+    });
+    await renderCrmSubView(document.getElementById("gf-subview-slot"));
+    return;
+  }
+  state.giftsTab = "kanban";
+
+  root.innerHTML = `${tabBarHtml}<div class="skeleton h-28 mb-4"></div><div class="skeleton h-96"></div>`;
   let data;
   try {
     data = await apiRequest("/api/gifts/orders");
@@ -337,10 +381,12 @@ export async function renderGiftsView() {
 
   cachedOrders = data.orders || [];
   cachedRefs = data.quick_refs || [];
+  cachedStaffOptions = data.staff_options || [];
   const summary = data.summary || {};
   const counts = summary.counts || {};
 
   root.innerHTML = `
+    ${tabBarHtml}
     <section class="flex flex-wrap items-end justify-between gap-3 mb-5">
       <div>
         <h1 class="text-2xl font-extrabold m-0">定制礼盒与预订</h1>
@@ -404,6 +450,9 @@ export async function renderGiftsView() {
   `;
 
   document.getElementById("gift-refresh-btn")?.addEventListener("click", renderGiftsView);
+  root.querySelectorAll("[data-gf-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => { state.giftsTab = btn.dataset.gfTab; renderGiftsView(); });
+  });
   document.getElementById("gift-new-btn")?.addEventListener("click", () => openGiftOrderModal(null));
 
   document.querySelectorAll("#gift-mobile-tabs [data-st]").forEach((btn) => {
