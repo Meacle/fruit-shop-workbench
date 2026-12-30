@@ -36,7 +36,7 @@ export function renderRevenueCashChart(canvasId, trends) {
       labels: trends.labels,
       datasets: [
         {
-          label: "真实营收 (散客+核销)",
+          label: "当日营业总营收",
           data: trends.true_revenue,
           borderColor: p.emerald,
           backgroundColor: p.emeraldFill,
@@ -47,8 +47,8 @@ export function renderRevenueCashChart(canvasId, trends) {
           fill: true,
         },
         {
-          label: "现金总流入 (含充卡负债)",
-          data: trends.cash_inflow,
+          label: "当日货品成本 / 进货额",
+          data: trends.goods_cost || trends.cash_inflow,
           borderColor: p.tangerine,
           borderDash: [5, 4],
           borderWidth: 2.0,

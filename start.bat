@@ -24,7 +24,7 @@ echo [1/3] 已检测到 Python 3.10+ 运行环境
 if exist "venv\Scripts\python.exe" goto have_venv
 
 rem 若本机 Python 已具备全部运行依赖则直接秒启，否则自动创建 venv 并安装
-%PY% -c "import fastapi, uvicorn, httpx, bs4, multipart, openpyxl" >nul 2>nul
+%PY% -c "import fastapi, uvicorn, httpx, bs4, multipart, openpyxl, xlrd" >nul 2>nul
 if errorlevel 1 goto create_venv
 set "RUN_PY=%PY%"
 echo [2/3] 本机运行依赖已就绪，跳过重复安装
@@ -39,7 +39,7 @@ if errorlevel 1 goto venv_fail
 set "RUN_PY=venv\Scripts\python.exe"
 fc /b requirements.txt "venv\.installed_requirements" >nul 2>nul
 if not errorlevel 1 goto deps_ready
-echo [2/3] 正在安装依赖库 (FastAPI / Uvicorn / httpx / BeautifulSoup4 / openpyxl) ...
+echo [2/3] 正在安装依赖库 (FastAPI / Uvicorn / httpx / BeautifulSoup4 / openpyxl / xlrd) ...
 "%RUN_PY%" -m pip install --disable-pip-version-check -q -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 if not errorlevel 1 goto deps_marked
 echo       清华镜像超时，正在改用官方源重试 ...

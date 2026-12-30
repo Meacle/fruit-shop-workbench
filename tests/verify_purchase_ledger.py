@@ -135,7 +135,10 @@ def run_tests() -> None:
             assert "purchase_ledger" in tables_after, "平滑迁移后缺少 purchase_ledger 表"
             for tname, old_cnt in pre_tables_before.items():
                 new_cnt = conn.execute(f"SELECT COUNT(*) FROM {tname}").fetchone()[0]
-                assert new_cnt == old_cnt, f"表 {tname} 行数变化: {old_cnt} -> {new_cnt}"
+                if tname == "shop_settings":
+                    assert new_cnt >= old_cnt, f"表 {tname} 行数减少: {old_cnt} -> {new_cnt}"
+                else:
+                    assert new_cnt == old_cnt, f"表 {tname} 行数变化: {old_cnt} -> {new_cnt}"
             conn.close()
             print(f"[PASS] 1. 老库平滑迁移通过（保留 {len(pre_tables_before)} 张原表及全部数据，新增 purchase_ledger）")
 
@@ -263,7 +266,7 @@ def run_tests() -> None:
 
                 # 6. 热更新状态/配置与 ZIP 覆盖防丢库保护测试
                 st_resp = client.get("/api/system/update/status")
-                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "2.1.0"
+                assert st_resp.status_code == 200 and st_resp.json()["app_version"] == "3.0.0"
                 cfg_resp = client.put(
                     "/api/system/update/config",
                     json={"update_repo_url": "https://github.com/Meacle/fruit-shop-workbench", "update_branch": "main", "update_proxy": ""},

@@ -14,6 +14,8 @@ export async function renderDashboardView() {
   const k = dash.kpis;
   const shrinkCardClass = k.is_shrinkage_alert ? "panel-redline" : "panel";
   const shrinkTextColor = k.is_shrinkage_alert ? "var(--crimson-ink)" : "var(--ink-primary)";
+  const snackTotalAlerts =
+    (k.snack_expiring_expired || 0) + (k.snack_expiring_red || 0) + (k.snack_expiring_yellow || 0);
 
   const expiringRowsHtml = dash.expiring_today.length
     ? dash.expiring_today
@@ -32,26 +34,41 @@ export async function renderDashboardView() {
         .join("")
     : `<tr><td colspan="5" class="text-center py-8 text-xs" style="color: var(--ink-muted);">今日无临期或超期鲜果批次，库存鲜度健康</td></tr>`;
 
+  const snackRowsHtml = (dash.snack_expiring || []).length
+    ? dash.snack_expiring
+        .map(
+          (b) => `
+        <div class="flex items-center justify-between gap-2 text-xs py-1.5 border-b last:border-b-0" style="border-color: var(--border-subtle);">
+          <span class="truncate font-semibold">${escapeHtml(b.name)}</span>
+          <span class="badge ${b.severity === "yellow" ? "badge-amber" : "badge-crimson"} num shrink-0">${escapeHtml(b.status_label)}</span>
+        </div>`
+        )
+        .join("")
+    : `<div class="text-xs py-2" style="color: var(--ink-muted);">暂无临期零食批次</div>`;
+
   const ts = dash.today_settlement;
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-6">
-      <!-- Page Header -->
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 class="text-2xl font-bold tracking-tight m-0">综合看板</h2>
           <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
-            ${escapeHtml(dash.shop_name)} / 权责发生制(核销制)财务口径 / 统计基准日 <span class="num font-semibold">${escapeHtml(dash.as_of_date)}</span>
+            ${escapeHtml(dash.shop_name)} / 经营全景与临期预警 / 统计基准日 <span class="num font-semibold">${escapeHtml(dash.as_of_date)}</span>
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
-          <button type="button" id="dash-go-bom" class="btn btn-outline">
-            ${icon("layers", 15)}
-            <span>果切成本核算</span>
+          <button type="button" id="dash-go-purchase" class="btn btn-outline">
+            ${icon("clipboard", 15)}
+            <span>食品进货台账</span>
           </button>
-          <button type="button" id="dash-go-market" class="btn btn-outline">
-            ${icon("market", 15)}
-            <span>凌家塘行情</span>
+          <button type="button" id="dash-go-bom" class="btn btn-outline">
+            ${icon("tag", 15)}
+            <span>商品定价中心</span>
+          </button>
+          <button type="button" id="dash-go-snacks" class="btn btn-outline">
+            ${icon("barcode", 15)}
+            <span>零食扫码入库</span>
           </button>
           <button type="button" id="dash-go-settle" class="btn btn-primary">
             ${icon("settle", 15)}
@@ -60,43 +77,44 @@ export async function renderDashboardView() {
         </div>
       </div>
 
-      <!-- 4 Core Risk & Financial KPI Cards -->
+      <!-- 4 Core Store KPI Cards (No Member Liability / Reserve Redline) -->
       <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <div class="panel p-5 flex flex-col justify-between gap-3">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold" style="color: var(--ink-secondary);">会员预付卡总负债</span>
-            <span class="badge badge-neutral num">${k.active_card_count} 张有效卡</span>
-          </div>
-          <div class="text-3xl font-bold tracking-tight num">${fmtMoney(k.prepaid_liability)}</div>
-          <div class="text-xs" style="color: var(--ink-muted);">
-            全店未消费会员卡总余额（属门店预收负债，未核销前不计营收）
-          </div>
-        </div>
-
-        <div class="panel-redline p-5 flex flex-col justify-between gap-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-bold" style="color: var(--crimson-ink);">进货备付金红线 (${fmtNum(k.reserve_ratio_pct, 0)}%)</span>
-            <span class="badge badge-crimson">${icon("shield", 13)} 不可动用资金</span>
-          </div>
-          <div class="text-3xl font-bold tracking-tight num" style="color: var(--crimson-ink);">
-            ${fmtMoney(k.reserve_redline)}
-          </div>
-          <div class="text-xs font-semibold" style="color: var(--crimson-ink);">
-            此笔资金严禁挪作非进货开支，专款留存保障鲜果采购兑付
-          </div>
-        </div>
-
-        <div class="panel p-5 flex flex-col justify-between gap-3">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold" style="color: var(--ink-secondary);">本月真实营收 (核销制)</span>
+            <span class="text-xs font-semibold" style="color: var(--ink-secondary);">本月营业总营收</span>
             <span class="badge badge-emerald num">${escapeHtml(dash.current_month)}</span>
           </div>
           <div class="text-3xl font-bold tracking-tight num" style="color: var(--emerald-ink);">
             ${fmtMoney(k.month_true_revenue)}
           </div>
-          <div class="text-xs num leading-relaxed" style="color: var(--ink-muted);">
-            散客 ${fmtMoney(k.month_walkin_revenue)} + 刷卡核销 ${fmtMoney(k.month_member_consume)}<br/>
-            同期现金总流入 ${fmtMoney(k.month_cash_in)} (含充卡 ${fmtMoney(k.month_member_recharge)})
+          <div class="text-xs num" style="color: var(--ink-muted);">
+            已打烊归档 ${k.month_settled_days || 0} 天 · 估算毛利 ${fmtMoney(k.month_gross_profit || 0)} (${fmtNum(k.month_gross_margin_pct || 0, 1)}%)
+          </div>
+        </div>
+
+        <div class="panel-brand p-5 flex flex-col justify-between gap-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold" style="color: var(--brand-orange-hover);">本月进货台账总额</span>
+            <span class="badge badge-brand num">${k.month_purchase_ledger_count || 0} 笔</span>
+          </div>
+          <div class="text-3xl font-bold tracking-tight num" style="color: var(--brand-orange-hover);">
+            ${fmtMoney(k.month_purchase_ledger_total || 0)}
+          </div>
+          <div class="text-xs" style="color: var(--brand-orange-hover);">
+            直连「食品进货台账」真实进货支出统计
+          </div>
+        </div>
+
+        <div class="${snackTotalAlerts > 0 ? "panel-amber" : "panel"} p-5 flex flex-col justify-between gap-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-bold" style="color: ${snackTotalAlerts > 0 ? "var(--amber-ink)" : "var(--ink-secondary)"};">临期预警总览</span>
+            <span class="badge ${k.snack_expiring_red + k.snack_expiring_expired > 0 ? "badge-crimson" : "badge-neutral"} num">零食 ${k.snack_total_skus || 0} SKU</span>
+          </div>
+          <div class="text-3xl font-bold tracking-tight num" style="color: ${snackTotalAlerts > 0 ? "var(--amber-ink)" : "var(--ink-primary)"};">
+            ${(k.fruit_expiring_count || 0) + snackTotalAlerts} <span class="text-xs font-normal">批</span>
+          </div>
+          <div class="text-xs num" style="color: var(--ink-secondary);">
+            水果 ${k.fruit_expiring_count || 0} 批 · 零食红标 ${(k.snack_expiring_red || 0) + (k.snack_expiring_expired || 0)} / 黄标 ${k.snack_expiring_yellow || 0}
           </div>
         </div>
 
@@ -104,25 +122,25 @@ export async function renderDashboardView() {
           <div class="flex items-center justify-between">
             <span class="text-xs font-semibold" style="color: ${shrinkTextColor};">近7日综合损耗率</span>
             <span class="badge ${k.is_shrinkage_alert ? "badge-crimson" : "badge-emerald"} num">
-              ${k.is_shrinkage_alert ? "超 10% 预警" : "损耗可控"}
+              ${k.is_shrinkage_alert ? "超预警线" : "损耗可控"}
             </span>
           </div>
           <div class="text-3xl font-bold tracking-tight num" style="color: ${shrinkTextColor};">
             ${fmtNum(k.week_shrinkage_rate_pct, 2)}%
           </div>
           <div class="text-xs num" style="color: ${k.is_shrinkage_alert ? "var(--crimson-ink)" : "var(--ink-muted)"};">
-            报损总成本 ${fmtMoney(k.week_shrinkage_cost)} / 进货总成本 ${fmtMoney(k.week_purchase_cost)} (红线 ${fmtNum(k.shrinkage_warn_threshold_pct, 0)}%)
+            报损 ${fmtMoney(k.week_shrinkage_cost)} / 批次进货 ${fmtMoney(k.week_purchase_cost)}
           </div>
         </div>
       </div>
 
-      <!-- Asymmetric 7/5 Charts Grid -->
+      <!-- Charts Grid -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div class="panel p-5 xl:col-span-7 flex flex-col gap-3">
           <div>
-            <h3 class="text-sm font-bold m-0">近 14 天真实营收 vs 现金总流入（含充卡）</h3>
+            <h3 class="text-sm font-bold m-0">近 14 天每日营收 vs 货品成本 / 进货额</h3>
             <p class="text-xs m-0 mt-0.5" style="color: var(--ink-muted);">
-              充卡日现金流冲高属预收负债，翡翠绿实线反映门店真实盈利能力
+              翡翠绿实线为打烊营收，暖橘色虚线为当日货品成本（未打烊日参考进货台账）
             </p>
           </div>
           <div style="height: 285px; position: relative;">
@@ -135,7 +153,7 @@ export async function renderDashboardView() {
             <div>
               <h3 class="text-sm font-bold m-0">近 14 天每日报损金额</h3>
               <p class="text-xs m-0 mt-0.5" style="color: var(--ink-muted);">
-                按进货批次成本单价自动折算（单日超 ¥80 标红警示）
+                按进货批次成本单价自动折算（单日超 ¥80 标红）
               </p>
             </div>
             <button type="button" id="dash-go-shrink" class="btn btn-sm btn-outline">录入报损</button>
@@ -146,18 +164,18 @@ export async function renderDashboardView() {
         </div>
       </div>
 
-      <!-- Asymmetric 8/4 Operational Alerts & Daily Store Pulse -->
+      <!-- Operational Alerts & Daily Store Pulse -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div class="panel xl:col-span-8 overflow-hidden flex flex-col">
           <div class="px-5 py-4 border-b flex items-center justify-between gap-3" style="border-color: var(--border-subtle);">
             <div class="flex items-center gap-2">
-              <h3 class="text-sm font-bold m-0">今日临期清仓清单</h3>
+              <h3 class="text-sm font-bold m-0">今日水果临期清仓清单</h3>
               <span class="badge ${dash.expiring_today.length ? "badge-amber" : "badge-emerald"} num">
                 ${dash.expiring_today.length} 批待处理
               </span>
             </div>
             <button type="button" id="dash-go-inventory" class="btn btn-sm btn-outline">
-              <span>进入批次与鲜度管理</span>
+              <span>鲜度报损管理</span>
               ${icon("arrowRight", 13)}
             </button>
           </div>
@@ -178,30 +196,30 @@ export async function renderDashboardView() {
         </div>
 
         <div class="xl:col-span-4 flex flex-col gap-5">
-          <div class="panel p-5 flex flex-col gap-3.5">
+          <div class="panel p-5 flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold m-0">零食临期预警 (45天/30天)</h3>
+              <button type="button" id="dash-card-snacks" class="btn btn-sm btn-outline">去处理</button>
+            </div>
+            <div>${snackRowsHtml}</div>
+          </div>
+
+          <div class="panel p-5 flex flex-col gap-3">
             <div class="flex items-center justify-between">
               <h3 class="text-sm font-bold m-0">今日营业账务速览</h3>
               <span class="badge ${ts.exists ? "badge-emerald" : "badge-amber"}">
-                ${ts.exists ? "今日已打烊对账" : "待录入今日打烊"}
+                ${ts.exists ? "今日已打烊" : "待打烊"}
               </span>
             </div>
             <div class="grid grid-cols-2 gap-3 text-xs">
               <div class="p-3 rounded-lg" style="background: var(--bg-subtle);">
-                <div style="color: var(--ink-muted);">今日会员充卡 (负债)</div>
-                <div class="text-base font-bold num mt-1">${fmtMoney(ts.member_recharge_total)}</div>
+                <div style="color: var(--ink-muted);">今日进货台账</div>
+                <div class="text-base font-bold num mt-1">${fmtMoney(ts.day_purchase_ledger_total || 0)}</div>
               </div>
               <div class="p-3 rounded-lg" style="background: var(--bg-subtle);">
-                <div style="color: var(--ink-muted);">今日刷卡核销 (营收)</div>
-                <div class="text-base font-bold num mt-1" style="color: var(--emerald-ink);">${fmtMoney(ts.member_consume_total)}</div>
+                <div style="color: var(--ink-muted);">果切配方库</div>
+                <div class="text-base font-bold num mt-1" style="color: var(--brand-orange-hover);">${dash.recipe_count || 0} 款</div>
               </div>
-            </div>
-            <div class="p-3 rounded-lg text-xs flex items-center justify-between" style="background: var(--bg-subtle);">
-              <span style="color: var(--ink-secondary);">果切多拼配方库</span>
-              <button type="button" id="dash-card-bom" class="btn btn-sm btn-outline num">${dash.recipe_count || 0} 个常驻配方</button>
-            </div>
-            <div class="p-3 rounded-lg text-xs flex items-center justify-between" style="background: var(--bg-subtle);">
-              <span style="color: var(--ink-secondary);">最新凌家塘行情</span>
-              <span class="num font-semibold" style="color: var(--brand-orange-hover);">${escapeHtml(dash.market_meta?.latest_date || "待刷新")}</span>
             </div>
           </div>
         </div>
@@ -212,9 +230,10 @@ export async function renderDashboardView() {
   renderRevenueCashChart("chart-rev-cash", dash.trends_14d);
   renderShrinkageBarChart("chart-shrinkage", dash.trends_14d);
 
-  root.querySelector("#dash-go-bom")?.addEventListener("click", () => navigateTo("fruitcut"));
-  root.querySelector("#dash-card-bom")?.addEventListener("click", () => navigateTo("fruitcut"));
-  root.querySelector("#dash-go-market")?.addEventListener("click", () => navigateTo("market"));
+  root.querySelector("#dash-go-purchase")?.addEventListener("click", () => navigateTo("purchase"));
+  root.querySelector("#dash-go-bom")?.addEventListener("click", () => navigateTo("pricing", { pricingTab: "fruitcut" }));
+  root.querySelector("#dash-go-snacks")?.addEventListener("click", () => navigateTo("snacks"));
+  root.querySelector("#dash-card-snacks")?.addEventListener("click", () => navigateTo("snacks"));
   root.querySelector("#dash-go-settle")?.addEventListener("click", () => navigateTo("settlement"));
   root.querySelector("#dash-go-inventory")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-shrink")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));

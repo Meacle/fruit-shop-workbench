@@ -15,8 +15,9 @@ export function currentMonthIso() {
 
 export const state = {
   currentView: "dashboard",
-  opsTab: "pricing", // pricing | inventory | pnl
+  pricingTab: "fruitcut", // fruitcut | retail
   pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
+  opsTab: "inventory", // inventory | pnl
   theme: localStorage.getItem("tata_workbench_theme") || "light",
   dashboardCache: null,
   marketSelectedFruit: "车厘子",
@@ -25,40 +26,44 @@ export const state = {
     search: "",
     favorites_only: false,
   },
-  memberFilter: {
-    search: "",
-    tx_member_id: "",
-    tx_type: "",
-    start_date: "",
-    end_date: "",
-  },
   settlementDate: todayIso(),
   pricingBulk: {
     fruit_name: "",
     unit_cost: 23.0,
     loss_rate_pct: 8.0,
+    rate_mode: "margin", // margin | markup
     target_margin_pct: 42.0,
+    target_markup_pct: 72.4,
+    custom_price: "",
   },
   pricingSnack: {
     item_name: "宇治抹茶冻干草莓脆",
     unit_cost: 11.2,
-    packaging_cost: 1.5,
+    packaging_cost: 0.0,
+    rate_mode: "margin",
     target_margin_pct: 60.0,
+    target_markup_pct: 150.0,
+    custom_price: "",
   },
   bomDraft: {
     id: null,
     name: "草莓蓝莓阳光三拼盒 (400g)",
-    box_spec: "450ml 高透锁鲜果切盒 + 冰袋",
-    packaging_cost: 1.85,
+    box_spec: "450ml 高透锁鲜果切盒",
+    packaging_cost: 0.0,
+    pricing_mode: "margin", // margin | markup | custom_price
     target_margin_pct: 52.0,
+    target_markup_pct: 108.3,
+    custom_price: "",
     note: "",
     items: [
-      { fruit_name: "草莓", market_fruit_name: "草莓", grams: 140, price_per_kg: 48, use_market_price: true, process_loss_pct: 10 },
-      { fruit_name: "蓝莓", market_fruit_name: "蓝莓", grams: 80, price_per_kg: 92, use_market_price: true, process_loss_pct: 5 },
-      { fruit_name: "玉菇蜜瓜", market_fruit_name: "玉菇蜜瓜", grams: 180, price_per_kg: 15, use_market_price: true, process_loss_pct: 30 },
+      { fruit_name: "草莓", market_fruit_name: "", grams: 140, price_per_kg: 48, use_market_price: false, price_source: "manual", process_loss_pct: 10 },
+      { fruit_name: "蓝莓", market_fruit_name: "", grams: 80, price_per_kg: 92, use_market_price: false, price_source: "manual", process_loss_pct: 5 },
+      { fruit_name: "玉菇蜜瓜", market_fruit_name: "", grams: 180, price_per_kg: 15, use_market_price: false, price_source: "manual", process_loss_pct: 30 },
     ],
   },
   bomInitialized: false,
+  bomRecipeSearch: "",
+  bomRecipeSort: "date_desc",
   inventoryFilter: {
     status: "ACTIVE",
     category: "",
@@ -76,7 +81,12 @@ export const state = {
     supplier: "",
     spec: "斤",
   },
+  snackFilter: {
+    search: "",
+    category: "",
+  },
   pnlMonth: currentMonthIso(),
+  cleanupView: null,
   renderers: {},
 };
 
@@ -111,9 +121,9 @@ export function openModal(title, bodyHtml, maxWidth = "540px") {
     </div>
   `;
   root.querySelector("#modal-close-x")?.addEventListener("click", closeModal);
-  root.addEventListener("click", (e) => {
+  root.onclick = (e) => {
     if (e.target === root) closeModal();
-  });
+  };
 }
 
 export function closeModal() {
@@ -187,6 +197,18 @@ export async function refreshGlobalMeta() {
         expiryBadge.classList.add("hidden");
       }
     }
+
+    const snackBadge = document.getElementById("nav-badge-snacks");
+    const snackUrgent =
+      (dash.kpis?.snack_expiring_expired || 0) + (dash.kpis?.snack_expiring_red || 0);
+    if (snackBadge) {
+      if (snackUrgent > 0) {
+        snackBadge.textContent = `${snackUrgent} 红标`;
+        snackBadge.classList.remove("hidden");
+      } else {
+        snackBadge.classList.add("hidden");
+      }
+    }
     return dash;
   } catch (err) {
     toast(err.message || "读取全局状态失败", "error");
@@ -195,18 +217,42 @@ export async function refreshGlobalMeta() {
 }
 
 export async function navigateTo(view, options = {}) {
-  if (options.opsTab) {
+  if (typeof state.cleanupView === "function") {
+    try {
+      await state.cleanupView();
+    } catch (_) {
+      // ignore cleanup error
+    }
+    state.cleanupView = null;
+  }
+
+  let targetView = view;
+  if (view === "fruitcut") {
+    targetView = "pricing";
+    state.pricingTab = "fruitcut";
+  }
+  if (options.pricingTab) {
+    state.pricingTab = options.pricingTab;
+  }
+  if (options.opsTab && options.opsTab !== "pricing") {
     state.opsTab = options.opsTab;
+  } else if (options.opsTab === "pricing") {
+    targetView = "pricing";
+    state.pricingTab = "retail";
   }
   if (options.pricingMode) {
     state.pricingMode = options.pricingMode;
   }
-  state.currentView = view;
+
+  state.currentView = targetView;
   document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === view);
+    btn.classList.toggle("active", btn.dataset.view === targetView);
   });
-  const renderer = state.renderers[view];
-  if (renderer) {
-    await renderer();
+
+  const renderer = state.renderers[targetView];
+  if (!renderer) {
+    toast(`模块【${targetView}】未注册，请按 Ctrl+Shift+R 强制刷新页面`, "error");
+    return;
   }
+  await renderer();
 }

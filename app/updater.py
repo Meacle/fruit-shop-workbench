@@ -16,7 +16,7 @@ import httpx
 
 from app.database import create_db_backup, now_str
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "3.0.0"
 RESTART_FLAG_NAME = ".restart_requested"
 UPDATE_META_FILE = ".update_commit"
 

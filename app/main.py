@@ -35,12 +35,18 @@ from app.ledger import (
     calculate_dynamic_pricing,
     calculate_fruit_cut_bom,
     get_dashboard_summary,
+    get_latest_purchase_price_map,
     get_monthly_pnl,
     list_expiring_batches,
     list_fruit_cut_recipes,
     preview_daily_settlement,
     save_daily_settlement,
     sync_settlement_after_member_tx,
+)
+from app.miniprogram import (
+    build_miniprogram_product_template_xlsx,
+    parse_miniprogram_order_report,
+    parse_miniprogram_sales_report,
 )
 from app.purchase_ledger import (
     build_purchase_excel,
@@ -49,6 +55,15 @@ from app.purchase_ledger import (
     import_purchase_backup_records,
     list_purchase_records,
     update_purchase_record,
+)
+from app.snacks import (
+    consume_snack_batch,
+    delete_snack_product,
+    import_snacks_from_spreadsheet,
+    list_snack_overview,
+    lookup_snack_by_barcode,
+    stock_in_snack,
+    update_snack_product,
 )
 from app.scraper import (
     compute_jin_price,
@@ -135,19 +150,27 @@ class MemberTxReq(BaseModel):
 
 class SettlementSaveReq(BaseModel):
     settle_date: str
-    alipay_in: float = Field(ge=0.0)
-    wechat_in: float = Field(ge=0.0)
-    cash_in: float = Field(ge=0.0)
+    alipay_in: float = Field(default=0.0, ge=0.0)
+    wechat_in: float = Field(default=0.0, ge=0.0)
+    cash_in: float = Field(default=0.0, ge=0.0)
+    miniprogram_in: float = Field(default=0.0, ge=0.0)
+    goods_cost: float = Field(default=0.0, ge=0.0)
+    cost_source: str = "manual"
+    sales_report_json: str = ""
+    order_report_json: str = ""
     operator: str = "店长"
     note: str = ""
 
 
 class PricingCalcReq(BaseModel):
     mode: str = Field(default="bulk_fruit", pattern="^(bulk_fruit|snack_gift)$")
+    rate_mode: str = Field(default="margin", pattern="^(margin|markup)$")
     unit_cost: float = Field(ge=0.0)
     loss_rate_pct: float = Field(default=8.0, ge=0.0, lt=95.0)
     packaging_cost: float = Field(default=0.0, ge=0.0)
-    target_margin_pct: float = Field(default=45.0, ge=10.0, le=85.0)
+    target_margin_pct: float = Field(default=45.0, ge=0.0, le=99.0)
+    target_markup_pct: float = Field(default=100.0, ge=0.0)
+    custom_price: float | None = Field(default=None, ge=0.0)
 
 
 class BomItemInput(BaseModel):
@@ -155,23 +178,48 @@ class BomItemInput(BaseModel):
     market_fruit_name: str = ""
     grams: float = Field(gt=0.0)
     price_per_kg: float = Field(default=0.0, ge=0.0)
-    use_market_price: bool = True
+    use_market_price: bool = False
+    price_source: str = Field(default="manual", pattern="^(manual|purchase|market)$")
     process_loss_pct: float = Field(default=15.0, ge=0.0, lt=95.0)
 
 
 class BomCalcReq(BaseModel):
     items: list[BomItemInput] = Field(default_factory=list)
-    packaging_cost: float = Field(default=1.80, ge=0.0)
-    target_margin_pct: float = Field(default=50.0, ge=10.0, le=85.0)
+    packaging_cost: float = Field(default=0.0, ge=0.0)
+    rate_mode: str = Field(default="margin", pattern="^(margin|markup)$")
+    target_margin_pct: float = Field(default=50.0, ge=0.0, le=99.0)
+    target_markup_pct: float = Field(default=100.0, ge=0.0)
+    custom_price: float | None = Field(default=None, ge=0.0)
 
 
 class BomRecipeSaveReq(BaseModel):
     name: str
     box_spec: str = "标准果切盒"
-    packaging_cost: float = Field(default=1.80, ge=0.0)
-    target_margin_pct: float = Field(default=50.0, ge=10.0, le=85.0)
+    packaging_cost: float = Field(default=0.0, ge=0.0)
+    pricing_mode: str = Field(default="margin", pattern="^(margin|markup|custom_price)$")
+    target_margin_pct: float = Field(default=50.0, ge=0.0, le=99.0)
+    target_markup_pct: float = Field(default=100.0, ge=0.0)
+    custom_price: float | None = Field(default=None, ge=0.0)
     note: str = ""
     items: list[BomItemInput] = Field(min_length=1)
+
+
+class LossPresetSaveReq(BaseModel):
+    fruit_name: str
+    loss_pct: float = Field(ge=0.0, lt=95.0)
+    raw_grams: float = Field(default=0.0, ge=0.0)
+    net_grams: float = Field(default=0.0, ge=0.0)
+
+
+class ProductCostSaveReq(BaseModel):
+    product_name: str
+    category: str = ""
+    unit_cost: float = Field(ge=0.0)
+
+
+class SnackBatchConsumeReq(BaseModel):
+    used_qty: float | None = None
+    mark_cleared: bool = True
 
 
 class BatchCreateReq(BaseModel):
@@ -214,6 +262,9 @@ class SettingsUpdateReq(BaseModel):
     elec_unit_price: float | None = Field(default=None, ge=0.0)
     default_rent: float | None = Field(default=None, ge=0.0)
     shrinkage_warn_ratio: float | None = Field(default=None, gt=0.0, lt=1.0)
+    snack_warn_yellow_days: int | None = Field(default=None, ge=1, le=365)
+    snack_warn_red_days: int | None = Field(default=None, ge=1, le=365)
+    miniprogram_default_image_url: str | None = None
 
 
 class ClearDemoReq(BaseModel):
@@ -437,6 +488,49 @@ def api_list_fruit_cut_recipes() -> dict[str, Any]:
         return {"count": len(recipes), "recipes": recipes}
 
 
+@app.get("/api/fruit-cut/purchase-prices")
+def api_fruit_cut_purchase_prices() -> dict[str, Any]:
+    with get_db() as conn:
+        items = get_latest_purchase_price_map(conn)
+        return {"count": len(items), "items": items}
+
+
+@app.get("/api/fruit-cut/loss-presets")
+def api_list_loss_presets() -> dict[str, Any]:
+    with get_db() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM fruit_loss_presets ORDER BY CASE WHEN source='measured' THEN 0 ELSE 1 END, fruit_name ASC"
+            ).fetchall()
+        ]
+        return {"count": len(rows), "presets": rows}
+
+
+@app.post("/api/fruit-cut/loss-presets")
+def api_save_loss_preset(req: LossPresetSaveReq) -> dict[str, Any]:
+    name = req.fruit_name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="水果名称不能为空")
+    with get_db() as conn:
+        src = "measured" if (req.raw_grams > 0 and req.net_grams > 0) else "manual"
+        conn.execute(
+            """
+            INSERT INTO fruit_loss_presets (fruit_name, loss_pct, source, raw_grams, net_grams, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(fruit_name) DO UPDATE SET
+                loss_pct = excluded.loss_pct,
+                source = excluded.source,
+                raw_grams = excluded.raw_grams,
+                net_grams = excluded.net_grams,
+                updated_at = excluded.updated_at
+            """,
+            (name, round(req.loss_pct, 1), src, round(req.raw_grams, 1), round(req.net_grams, 1), now_str()),
+        )
+        row = dict(conn.execute("SELECT * FROM fruit_loss_presets WHERE fruit_name = ?", (name,)).fetchone())
+        return {"ok": True, "preset": row}
+
+
 @app.post("/api/fruit-cut/calculate")
 def api_calculate_fruit_cut_bom(req: BomCalcReq) -> dict[str, Any]:
     with get_db() as conn:
@@ -444,8 +538,11 @@ def api_calculate_fruit_cut_bom(req: BomCalcReq) -> dict[str, Any]:
             return calculate_fruit_cut_bom(
                 conn,
                 items=[i.model_dump() for i in req.items],
-                packaging_cost=req.packaging_cost,
+                packaging_cost=0.0,
                 target_margin_pct=req.target_margin_pct,
+                rate_mode=req.rate_mode,
+                target_markup_pct=req.target_markup_pct,
+                custom_price=req.custom_price,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -458,42 +555,58 @@ def api_create_fruit_cut_recipe(req: BomRecipeSaveReq) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="果切配方名称不能为空")
     with get_db() as conn:
         try:
-            calculate_fruit_cut_bom(
+            calc = calculate_fruit_cut_bom(
                 conn,
                 items=[i.model_dump() for i in req.items],
-                packaging_cost=req.packaging_cost,
+                packaging_cost=0.0,
                 target_margin_pct=req.target_margin_pct,
+                rate_mode="markup" if req.pricing_mode == "markup" else "margin",
+                target_markup_pct=req.target_markup_pct,
+                custom_price=req.custom_price if req.pricing_mode == "custom_price" else None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         ts = now_str()
+        stored_margin = min(99.0, max(0.0, float(calc["target_margin_pct"])))
         try:
             cur = conn.execute(
                 """
-                INSERT INTO fruit_cut_recipes (name, box_spec, packaging_cost, target_margin_pct, note, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO fruit_cut_recipes (
+                    name, box_spec, packaging_cost, target_margin_pct, pricing_mode, custom_price, note, created_at, updated_at
+                ) VALUES (?, ?, 0.0, ?, ?, ?, ?, ?, ?)
                 """,
-                (r_name, req.box_spec.strip() or "标准果切盒", round(req.packaging_cost, 2), round(req.target_margin_pct, 1), req.note.strip(), ts),
+                (
+                    r_name,
+                    req.box_spec.strip() or "标准果切盒",
+                    stored_margin,
+                    req.pricing_mode,
+                    round(req.custom_price, 2) if req.custom_price is not None else None,
+                    req.note.strip(),
+                    ts[:10],
+                    ts,
+                ),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】，请更换名称或直接更新原配方") from exc
 
         recipe_id = int(cur.lastrowid)
         for item in req.items:
+            p_src = item.price_source if item.price_source in ("manual", "purchase", "market") else ("market" if item.use_market_price else "manual")
             conn.execute(
                 """
                 INSERT INTO fruit_cut_recipe_items (
-                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, process_loss_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, price_source, process_loss_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     recipe_id,
                     item.fruit_name.strip(),
-                    item.market_fruit_name.strip() if item.use_market_price else "",
+                    item.market_fruit_name.strip() if p_src in ("market", "purchase") else "",
                     round(item.grams, 1),
                     round(item.price_per_kg, 2),
-                    1 if item.use_market_price else 0,
+                    1 if p_src == "market" else 0,
+                    p_src,
                     round(item.process_loss_pct, 1),
                 ),
             )
@@ -511,42 +624,58 @@ def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq) -> dict[s
         if not exists:
             raise HTTPException(status_code=404, detail="未找到指定果切配方")
         try:
-            calculate_fruit_cut_bom(
+            calc = calculate_fruit_cut_bom(
                 conn,
                 items=[i.model_dump() for i in req.items],
-                packaging_cost=req.packaging_cost,
+                packaging_cost=0.0,
                 target_margin_pct=req.target_margin_pct,
+                rate_mode="markup" if req.pricing_mode == "markup" else "margin",
+                target_markup_pct=req.target_markup_pct,
+                custom_price=req.custom_price if req.pricing_mode == "custom_price" else None,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        stored_margin = min(99.0, max(0.0, float(calc["target_margin_pct"])))
         try:
             conn.execute(
                 """
                 UPDATE fruit_cut_recipes
-                SET name = ?, box_spec = ?, packaging_cost = ?, target_margin_pct = ?, note = ?, updated_at = ?
+                SET name = ?, box_spec = ?, packaging_cost = 0.0, target_margin_pct = ?,
+                    pricing_mode = ?, custom_price = ?, note = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (r_name, req.box_spec.strip() or "标准果切盒", round(req.packaging_cost, 2), round(req.target_margin_pct, 1), req.note.strip(), now_str(), recipe_id),
+                (
+                    r_name,
+                    req.box_spec.strip() or "标准果切盒",
+                    stored_margin,
+                    req.pricing_mode,
+                    round(req.custom_price, 2) if req.custom_price is not None else None,
+                    req.note.strip(),
+                    now_str(),
+                    recipe_id,
+                ),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】") from exc
 
         conn.execute("DELETE FROM fruit_cut_recipe_items WHERE recipe_id = ?", (recipe_id,))
         for item in req.items:
+            p_src = item.price_source if item.price_source in ("manual", "purchase", "market") else ("market" if item.use_market_price else "manual")
             conn.execute(
                 """
                 INSERT INTO fruit_cut_recipe_items (
-                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, process_loss_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, price_source, process_loss_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     recipe_id,
                     item.fruit_name.strip(),
-                    item.market_fruit_name.strip() if item.use_market_price else "",
+                    item.market_fruit_name.strip() if p_src in ("market", "purchase") else "",
                     round(item.grams, 1),
                     round(item.price_per_kg, 2),
-                    1 if item.use_market_price else 0,
+                    1 if p_src == "market" else 0,
+                    p_src,
                     round(item.process_loss_pct, 1),
                 ),
             )
@@ -787,24 +916,13 @@ def api_settlement_preview(
     alipay_in: float | None = None,
     wechat_in: float | None = None,
     cash_in: float | None = None,
+    miniprogram_in: float | None = None,
+    goods_cost: float | None = None,
 ) -> dict[str, Any]:
     target_date = settle_date.strip() or date.today().isoformat()
     with get_db() as conn:
-        preview = preview_daily_settlement(conn, target_date, alipay_in, wechat_in, cash_in)
-        day_txs = [
-            dict(r)
-            for r in conn.execute(
-                """
-                SELECT t.*, m.name AS member_name, m.phone AS member_phone
-                FROM member_transactions t
-                JOIN members m ON m.id = t.member_id
-                WHERE t.tx_date = ?
-                ORDER BY t.id DESC
-                """,
-                (target_date,),
-            ).fetchall()
-        ]
-        preview["day_transactions"] = day_txs
+        preview = preview_daily_settlement(conn, target_date, alipay_in, wechat_in, cash_in, miniprogram_in, goods_cost)
+        preview["day_transactions"] = []
         return preview
 
 
@@ -820,11 +938,64 @@ def api_save_settlement(req: SettlementSaveReq) -> dict[str, Any]:
                 alipay_in=req.alipay_in,
                 wechat_in=req.wechat_in,
                 cash_in=req.cash_in,
+                miniprogram_in=req.miniprogram_in,
+                goods_cost=req.goods_cost,
+                cost_source=req.cost_source,
+                sales_report_json=req.sales_report_json,
+                order_report_json=req.order_report_json,
                 operator=req.operator,
                 note=req.note,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settlements/import-orders")
+async def api_settlement_import_orders(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    try:
+        return parse_miniprogram_order_report(raw, filename=file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/settlements/import-sales")
+async def api_settlement_import_sales(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    with get_db() as conn:
+        try:
+            return parse_miniprogram_sales_report(conn, raw, filename=file.filename or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/settlements/product-costs")
+def api_list_product_costs() -> dict[str, Any]:
+    with get_db() as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM product_cost_map ORDER BY updated_at DESC").fetchall()]
+        return {"count": len(rows), "items": rows}
+
+
+@app.post("/api/settlements/product-costs")
+def api_save_product_cost(req: ProductCostSaveReq) -> dict[str, Any]:
+    p_name = req.product_name.strip()
+    if not p_name:
+        raise HTTPException(status_code=400, detail="商品名称不能为空")
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO product_cost_map (product_name, category, unit_cost, source, updated_at)
+            VALUES (?, ?, ?, 'manual', ?)
+            ON CONFLICT(product_name) DO UPDATE SET
+                category = excluded.category,
+                unit_cost = excluded.unit_cost,
+                source = 'manual',
+                updated_at = excluded.updated_at
+            """,
+            (p_name, req.category.strip(), round(req.unit_cost, 2), now_str()),
+        )
+        row = dict(conn.execute("SELECT * FROM product_cost_map WHERE product_name = ?", (p_name,)).fetchone())
+        return {"ok": True, "item": row}
 
 
 @app.get("/api/settlements")
@@ -852,6 +1023,9 @@ def api_pricing_calc(req: PricingCalcReq) -> dict[str, Any]:
             loss_rate_pct=req.loss_rate_pct,
             packaging_cost=req.packaging_cost,
             target_margin_pct=req.target_margin_pct,
+            rate_mode=req.rate_mode,
+            target_markup_pct=req.target_markup_pct,
+            custom_price=req.custom_price,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1064,14 +1238,12 @@ def api_export_pnl_csv(month: str = "") -> Response:
     writer.writerow([f"{settings.get('shop_name', 'TATA果物商店')} - 月度经营损益表 ({target_month})"])
     writer.writerow(["导出时间", now_str(), "统计周期", f"{pnl['period']['start']} 至 {pnl['period']['end']}"])
     writer.writerow([])
-    writer.writerow(["一、月度经营损益核心科目 (权责发生制/核销制)", "金额 (元)", "口径说明"])
-    writer.writerow(["1. 本月真实总营收", f"{pnl['revenue']['true_revenue']:.2f}", "散客真实营收 + 会员刷卡核销额（不含未核销充卡）"])
-    writer.writerow(["   - 其中：散客真实营收", f"{pnl['revenue']['walkin_revenue']:.2f}", "三端收款总额剥离当日会员充卡额"])
-    writer.writerow(["   - 其中：会员刷卡核销额", f"{pnl['revenue']['member_consume']:.2f}", "会员消费扣减卡余额确认营收"])
-    writer.writerow(["   [附注] 本月总现金流入", f"{pnl['revenue']['total_cash_in']:.2f}", f"含本月新增会员充卡负债 {pnl['revenue']['member_recharge']:.2f} 元"])
-    writer.writerow(["2. 减：本月进货及包材总成本", f"{pnl['purchase_cost']['total']:.2f}", "水果/果切原料/零食/包材批次总进货额"])
+    writer.writerow(["一、月度经营损益核心科目", "金额 (元)", "口径说明"])
+    writer.writerow(["1. 本月营业总营收", f"{pnl['revenue']['true_revenue']:.2f}", "每日打烊对账收款汇总（支付宝+微信+现金+小程序）"])
+    writer.writerow(["   - 已打烊归档天数", f"{int(pnl['revenue'].get('settled_days', 0))}", "天"])
+    writer.writerow(["2. 减：本月进货总成本", f"{pnl['purchase_cost']['total']:.2f}", f"食品进货台账 {pnl['purchase_cost'].get('purchase_ledger_total', 0):.2f} / 批次库 {pnl['purchase_cost'].get('inventory_batch_total', 0):.2f}"])
     for cat_name, cat_val in pnl["purchase_cost"]["by_category"].items():
-        writer.writerow([f"   - {cat_name}进货成本", f"{cat_val:.2f}", ""])
+        writer.writerow([f"   - {cat_name}批次成本", f"{cat_val:.2f}", ""])
     writer.writerow(["3. 减：本月烂果报损金额", f"{pnl['shrinkage_loss']:.2f}", "按对应批次进货单价折算"])
     exp = pnl["expenses"]
     writer.writerow(["4. 减：本月固定开支合计", f"{pnl['fixed_expenses_total']:.2f}", ""])
@@ -1082,10 +1254,6 @@ def api_export_pnl_csv(month: str = "") -> Response:
     writer.writerow(["   - 兼职人工", f"{exp['part_time_labor']:.2f}", ""])
     writer.writerow(["   - 杂费", f"{exp['misc_cost']:.2f}", exp.get("note", "")])
     writer.writerow(["5. 本月经营净利润", f"{pnl['net_profit']:.2f}", f"净利率 {pnl['net_margin_pct']:.2f}% / 综合毛利率 {pnl['gross_margin_pct']:.2f}%"])
-    writer.writerow([])
-    writer.writerow(["二、进货备付金风控红线核验", "金额 (元)", "风控约束"])
-    writer.writerow(["当前全店未消费会员卡总负债", f"{pnl['prepaid_liability']:.2f}", "全店储值卡待核销总额"])
-    writer.writerow(["进货备付金红线 (65% 锁定)", f"{pnl['reserve_redline']:.2f}", "专款留存保障后续鲜果采购兑付，严禁挪作非进货开支"])
 
     csv_bytes = ("\ufeff" + buf.getvalue()).encode("utf-8")
     filename = f"tata_fruit_pnl_{target_month}.csv"
@@ -1131,6 +1299,12 @@ def api_update_settings(req: SettingsUpdateReq) -> dict[str, Any]:
         updates["default_rent"] = round(req.default_rent, 2)
     if req.shrinkage_warn_ratio is not None:
         updates["shrinkage_warn_ratio"] = round(req.shrinkage_warn_ratio, 4)
+    if req.snack_warn_yellow_days is not None:
+        updates["snack_warn_yellow_days"] = int(req.snack_warn_yellow_days)
+    if req.snack_warn_red_days is not None:
+        updates["snack_warn_red_days"] = int(req.snack_warn_red_days)
+    if req.miniprogram_default_image_url is not None:
+        updates["miniprogram_default_image_url"] = req.miniprogram_default_image_url.strip()
 
     with get_db() as conn:
         new_settings = update_settings(conn, updates)
@@ -1352,3 +1526,90 @@ def api_system_update_apply(req: UpdateApplyReq) -> dict[str, Any]:
         return apply_hot_update(ROOT_DIR, settings, allow_stash=req.allow_stash, trigger_restart=True)
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- Module: Snacks Management (零食管理 + 扫码入库 + 小程序模板导出) --------------------
+
+
+@app.get("/api/snacks/overview")
+def api_snacks_overview(search: str = "", category: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_snack_overview(conn, search=search, category=category)
+
+
+@app.get("/api/snacks/lookup")
+def api_snacks_lookup(barcode: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return lookup_snack_by_barcode(conn, barcode)
+
+
+@app.post("/api/snacks/stock-in", status_code=201)
+def api_snacks_stock_in(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return stock_in_snack(conn, payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/snacks/products/{product_id}")
+def api_snacks_update_product(product_id: int, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return {"ok": True, "product": update_snack_product(conn, product_id, payload)}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, TypeError, sqlite3.IntegrityError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/snacks/products/{product_id}")
+def api_snacks_delete_product(product_id: int) -> dict[str, Any]:
+    with get_db() as conn:
+        if not delete_snack_product(conn, product_id):
+            raise HTTPException(status_code=404, detail="未找到该零食商品档案")
+        return {"ok": True}
+
+
+@app.post("/api/snacks/batches/{batch_id}/consume")
+def api_snacks_consume_batch(batch_id: int, req: SnackBatchConsumeReq) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return {"ok": True, "batch": consume_snack_batch(conn, batch_id, req.used_qty, req.mark_cleared)}
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/snacks/export-miniprogram.xlsx")
+def api_snacks_export_miniprogram(scope: str = "all", default_image_url: str = "") -> Response:
+    with get_db() as conn:
+        settings = get_settings(conn)
+        ov = list_snack_overview(conn)
+        products = ov["products"]
+        if scope == "in_stock":
+            products = [p for p in products if float(p.get("total_stock") or 0) > 0]
+        img_url = default_image_url.strip() or str(settings.get("miniprogram_default_image_url") or "")
+        try:
+            xlsx_bytes, filename = build_miniprogram_product_template_xlsx(products, default_image_url=img_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"miniprogram-import.xlsx\"; filename*=UTF-8''{quote(filename)}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/snacks/import-excel")
+async def api_snacks_import_excel(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = await file.read()
+    with get_db() as conn:
+        try:
+            return import_snacks_from_spreadsheet(conn, raw, filename=file.filename or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -11,32 +11,35 @@ DEFAULT_BOM_RECIPES = [
     {
         "name": "草莓蓝莓阳光三拼盒 (400g)",
         "box_spec": "450ml 高透锁鲜果切盒 + 冰袋",
-        "packaging_cost": 1.85,
+        "packaging_cost": 0.0,
         "target_margin_pct": 52.0,
         "note": "门店人气招牌多拼，现切现装高复购款",
         "items": [
             {
                 "fruit_name": "草莓",
-                "market_fruit_name": "草莓",
+                "market_fruit_name": "",
                 "grams": 140.0,
                 "price_per_kg": 48.0,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 10.0,
             },
             {
                 "fruit_name": "蓝莓",
-                "market_fruit_name": "蓝莓",
+                "market_fruit_name": "",
                 "grams": 80.0,
                 "price_per_kg": 92.0,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 5.0,
             },
             {
                 "fruit_name": "玉菇蜜瓜",
-                "market_fruit_name": "玉菇蜜瓜",
+                "market_fruit_name": "",
                 "grams": 180.0,
                 "price_per_kg": 15.0,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 30.0,
             },
         ],
@@ -44,24 +47,26 @@ DEFAULT_BOM_RECIPES = [
     {
         "name": "车厘子晴王轻奢双拼 (320g)",
         "box_spec": "精品方盒 + 冰袋 + 定制果叉",
-        "packaging_cost": 2.20,
+        "packaging_cost": 0.0,
         "target_margin_pct": 50.0,
         "note": "高客单下午茶主力单品，无需剥皮损耗低",
         "items": [
             {
                 "fruit_name": "车厘子",
-                "market_fruit_name": "车厘子",
+                "market_fruit_name": "",
                 "grams": 120.0,
                 "price_per_kg": 116.0,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 6.0,
             },
             {
                 "fruit_name": "晴王葡萄",
-                "market_fruit_name": "晴王葡萄",
+                "market_fruit_name": "",
                 "grams": 200.0,
                 "price_per_kg": 58.0,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 8.0,
             },
         ],
@@ -69,32 +74,35 @@ DEFAULT_BOM_RECIPES = [
     {
         "name": "清甜鲜果彩虹能量桶 (500g)",
         "box_spec": "750ml 透明手提果桶 + 冰袋",
-        "packaging_cost": 2.10,
+        "packaging_cost": 0.0,
         "target_margin_pct": 56.0,
         "note": "高毛利大众走量款，兼顾临期鲜果高效消化",
         "items": [
             {
                 "fruit_name": "麒麟西瓜",
-                "market_fruit_name": "麒麟西瓜",
+                "market_fruit_name": "",
                 "grams": 200.0,
                 "price_per_kg": 9.2,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 35.0,
             },
             {
                 "fruit_name": "红心火龙果",
-                "market_fruit_name": "红心火龙果",
+                "market_fruit_name": "",
                 "grams": 150.0,
                 "price_per_kg": 13.6,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 25.0,
             },
             {
                 "fruit_name": "爱媛橙",
-                "market_fruit_name": "爱媛橙",
+                "market_fruit_name": "",
                 "grams": 150.0,
                 "price_per_kg": 14.8,
-                "use_market_price": 1,
+                "use_market_price": 0,
+                "price_source": "manual",
                 "process_loss_pct": 22.0,
             },
         ],
@@ -112,10 +120,10 @@ def seed_default_recipes_if_empty(conn: sqlite3.Connection) -> int:
     for rec in DEFAULT_BOM_RECIPES:
         cur = conn.execute(
             """
-            INSERT OR IGNORE INTO fruit_cut_recipes (name, box_spec, packaging_cost, target_margin_pct, note, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT OR IGNORE INTO fruit_cut_recipes (name, box_spec, packaging_cost, target_margin_pct, note, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (rec["name"], rec["box_spec"], rec["packaging_cost"], rec["target_margin_pct"], rec["note"], ts),
+            (rec["name"], rec["box_spec"], rec["packaging_cost"], rec["target_margin_pct"], rec["note"], ts[:10], ts),
         )
         recipe_id = cur.lastrowid
         if not recipe_id:
@@ -125,8 +133,8 @@ def seed_default_recipes_if_empty(conn: sqlite3.Connection) -> int:
             conn.execute(
                 """
                 INSERT INTO fruit_cut_recipe_items (
-                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, process_loss_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, price_source, process_loss_pct
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     int(recipe_id),
@@ -135,6 +143,7 @@ def seed_default_recipes_if_empty(conn: sqlite3.Connection) -> int:
                     item["grams"],
                     item["price_per_kg"],
                     item["use_market_price"],
+                    item.get("price_source", "manual"),
                     item["process_loss_pct"],
                 ),
             )

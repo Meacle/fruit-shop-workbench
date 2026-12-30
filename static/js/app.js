@@ -1,9 +1,10 @@
-import { icon } from "/static/js/icons.js";
-import { applyTheme, closeModal, navigateTo, state } from "/static/js/state.js";
-import { renderFruitCutBomView } from "/static/js/views-bom.js";
-import { renderDashboardView, renderMarketView, renderMembersView } from "/static/js/views-core.js";
-import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js";
-import { renderPurchaseLedgerView } from "/static/js/views-purchase.js";
+import { icon } from "/static/js/icons.js?v=3.0.0";
+import { applyTheme, closeModal, navigateTo, state } from "/static/js/state.js?v=3.0.0";
+import { renderFruitCutBomView, renderPricingCenterView } from "/static/js/views-bom.js?v=3.0.0";
+import { renderDashboardView, renderMarketView } from "/static/js/views-core.js?v=3.0.0";
+import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js?v=3.0.0";
+import { renderPurchaseLedgerView } from "/static/js/views-purchase.js?v=3.0.0";
+import { renderSnacksView } from "/static/js/views-snacks.js?v=3.0.0";
 
 function hydrateStaticIcons() {
   document.querySelectorAll("[data-icon]").forEach((el) => {
@@ -20,8 +21,9 @@ async function initApp() {
     dashboard: renderDashboardView,
     market: renderMarketView,
     purchase: renderPurchaseLedgerView,
+    pricing: renderPricingCenterView,
     fruitcut: renderFruitCutBomView,
-    members: renderMembersView,
+    snacks: renderSnacksView,
     settlement: renderSettlementView,
     operations: renderOperationsView,
     settings: renderSettingsView,

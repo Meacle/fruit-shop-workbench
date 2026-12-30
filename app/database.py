@@ -21,7 +21,38 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "update_repo_url": "https://github.com/Meacle/fruit-shop-workbench",
     "update_branch": "main",
     "update_proxy": "",
+    "snack_warn_yellow_days": 45,
+    "snack_warn_red_days": 30,
+    "miniprogram_default_image_url": "https://cypt.1903it.com/yb_wm/2624/2023/06/08/202306081433066995.png",
 }
+
+DEFAULT_FRUIT_LOSS_PRESETS: list[tuple[str, float]] = [
+    ("西瓜", 35.0),
+    ("麒麟西瓜", 35.0),
+    ("蜜瓜", 30.0),
+    ("玉菇蜜瓜", 30.0),
+    ("哈密瓜", 32.0),
+    ("火龙果", 25.0),
+    ("红心火龙果", 25.0),
+    ("菠萝", 38.0),
+    ("凤梨", 35.0),
+    ("芒果", 30.0),
+    ("橙子", 22.0),
+    ("爱媛橙", 22.0),
+    ("柚子", 35.0),
+    ("猕猴桃", 18.0),
+    ("奇异果", 18.0),
+    ("苹果", 12.0),
+    ("梨", 15.0),
+    ("草莓", 10.0),
+    ("葡萄", 8.0),
+    ("晴王葡萄", 8.0),
+    ("车厘子", 6.0),
+    ("蓝莓", 5.0),
+    ("芭乐", 8.0),
+    ("金桔", 3.0),
+    ("榴莲", 65.0),
+]
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS shop_settings (
@@ -79,11 +110,18 @@ CREATE TABLE IF NOT EXISTS daily_settlements (
     alipay_in REAL NOT NULL DEFAULT 0.0,
     wechat_in REAL NOT NULL DEFAULT 0.0,
     cash_in REAL NOT NULL DEFAULT 0.0,
+    miniprogram_in REAL NOT NULL DEFAULT 0.0,
     total_cash_in REAL NOT NULL DEFAULT 0.0,
     member_recharge_total REAL NOT NULL DEFAULT 0.0,
     member_consume_total REAL NOT NULL DEFAULT 0.0,
     walkin_revenue REAL NOT NULL DEFAULT 0.0,
     true_total_revenue REAL NOT NULL DEFAULT 0.0,
+    goods_cost REAL NOT NULL DEFAULT 0.0,
+    gross_profit REAL NOT NULL DEFAULT 0.0,
+    gross_margin_pct REAL NOT NULL DEFAULT 0.0,
+    cost_source TEXT NOT NULL DEFAULT 'manual',
+    sales_report_json TEXT NOT NULL DEFAULT '',
+    order_report_json TEXT NOT NULL DEFAULT '',
     operator TEXT NOT NULL DEFAULT '店长',
     note TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
@@ -136,9 +174,12 @@ CREATE TABLE IF NOT EXISTS fruit_cut_recipes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
     box_spec TEXT NOT NULL DEFAULT '标准果切盒',
-    packaging_cost REAL NOT NULL DEFAULT 1.80 CHECK(packaging_cost >= 0),
-    target_margin_pct REAL NOT NULL DEFAULT 50.0 CHECK(target_margin_pct >= 10 AND target_margin_pct <= 85),
+    packaging_cost REAL NOT NULL DEFAULT 0.0 CHECK(packaging_cost >= 0),
+    target_margin_pct REAL NOT NULL DEFAULT 50.0 CHECK(target_margin_pct >= 0 AND target_margin_pct < 100),
+    pricing_mode TEXT NOT NULL DEFAULT 'margin',
+    custom_price REAL,
     note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
@@ -149,8 +190,58 @@ CREATE TABLE IF NOT EXISTS fruit_cut_recipe_items (
     market_fruit_name TEXT NOT NULL DEFAULT '',
     grams REAL NOT NULL CHECK(grams > 0),
     price_per_kg REAL NOT NULL CHECK(price_per_kg >= 0),
-    use_market_price INTEGER NOT NULL DEFAULT 1,
+    use_market_price INTEGER NOT NULL DEFAULT 0,
+    price_source TEXT NOT NULL DEFAULT 'manual',
     process_loss_pct REAL NOT NULL DEFAULT 15.0 CHECK(process_loss_pct >= 0 AND process_loss_pct < 95)
+);
+
+CREATE TABLE IF NOT EXISTS fruit_loss_presets (
+    fruit_name TEXT PRIMARY KEY,
+    loss_pct REAL NOT NULL CHECK(loss_pct >= 0 AND loss_pct < 95),
+    source TEXT NOT NULL DEFAULT 'default',
+    raw_grams REAL NOT NULL DEFAULT 0,
+    net_grams REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS product_cost_map (
+    product_name TEXT PRIMARY KEY,
+    category TEXT NOT NULL DEFAULT '',
+    unit_cost REAL NOT NULL DEFAULT 0.0,
+    source TEXT NOT NULL DEFAULT 'manual',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snack_products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    barcode TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT '零食',
+    name TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    image_url TEXT NOT NULL DEFAULT '',
+    spec TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL DEFAULT '份',
+    cost_price REAL NOT NULL DEFAULT 0.0,
+    retail_price REAL NOT NULL DEFAULT 0.0,
+    packaging_fee REAL NOT NULL DEFAULT 0.0,
+    default_shelf_life_days INTEGER NOT NULL DEFAULT 180,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snack_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES snack_products(id) ON DELETE CASCADE,
+    batch_qty REAL NOT NULL CHECK(batch_qty > 0),
+    remaining_qty REAL NOT NULL CHECK(remaining_qty >= 0),
+    cost_price REAL NOT NULL DEFAULT 0.0,
+    prod_date TEXT NOT NULL,
+    shelf_life_days INTEGER NOT NULL CHECK(shelf_life_days >= 1),
+    expiry_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'CLEARED')),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS purchase_ledger (
@@ -182,6 +273,9 @@ CREATE INDEX IF NOT EXISTS idx_bom_items_recipe ON fruit_cut_recipe_items(recipe
 CREATE INDEX IF NOT EXISTS idx_purchase_ledger_date ON purchase_ledger(purchase_date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_purchase_ledger_supplier ON purchase_ledger(supplier);
 CREATE INDEX IF NOT EXISTS idx_purchase_ledger_food ON purchase_ledger(food_name);
+CREATE INDEX IF NOT EXISTS idx_snack_products_barcode ON snack_products(barcode);
+CREATE INDEX IF NOT EXISTS idx_snack_batches_product ON snack_batches(product_id, status);
+CREATE INDEX IF NOT EXISTS idx_snack_batches_expiry ON snack_batches(status, expiry_date ASC);
 """
 
 
@@ -268,6 +362,103 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
                 .replace("股东", "门店")
             )
             conn.execute("UPDATE member_transactions SET note = ? WHERE id = ?", (clean, t["id"]))
+
+    # 5. v3.0.0 平滑升级 fruit_cut_recipes（放开毛利率 CHECK 上限至 <100%，新增 created_at/pricing_mode/custom_price）
+    recipe_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='fruit_cut_recipes'"
+    ).fetchone()
+    recipe_cols = {r[1] for r in conn.execute("PRAGMA table_info(fruit_cut_recipes)").fetchall()}
+    recipe_sql_txt = str(recipe_sql_row["sql"] if recipe_sql_row else "")
+    if "<= 85" in recipe_sql_txt or "created_at" not in recipe_cols or "pricing_mode" not in recipe_cols:
+        has_pricing_mode = "pricing_mode" in recipe_cols
+        has_custom_price = "custom_price" in recipe_cols
+        has_created_at = "created_at" in recipe_cols
+        pm_expr = "COALESCE(NULLIF(pricing_mode, ''), 'margin')" if has_pricing_mode else "'margin'"
+        cp_expr = "custom_price" if has_custom_price else "NULL"
+        ca_expr = "COALESCE(NULLIF(created_at, ''), NULLIF(SUBSTR(updated_at, 1, 10), ''), date('now'))" if has_created_at else "COALESCE(NULLIF(SUBSTR(updated_at, 1, 10), ''), date('now'))"
+        saved_item_count = conn.execute("SELECT COUNT(*) FROM fruit_cut_recipe_items").fetchone()[0]
+        # SQLite ignores PRAGMA foreign_keys = OFF inside an active transaction, so commit first.
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        fk_state = conn.execute("PRAGMA foreign_keys;").fetchone()[0]
+        if fk_state != 0:
+            raise RuntimeError("未能关闭 SQLite 外键检查，已中止 fruit_cut_recipes 表重建以防级联删除")
+        try:
+            conn.execute("DROP TABLE IF EXISTS fruit_cut_recipes_v3")
+            conn.execute(
+                """
+                CREATE TABLE fruit_cut_recipes_v3 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    box_spec TEXT NOT NULL DEFAULT '标准果切盒',
+                    packaging_cost REAL NOT NULL DEFAULT 0.0 CHECK(packaging_cost >= 0),
+                    target_margin_pct REAL NOT NULL DEFAULT 50.0 CHECK(target_margin_pct >= 0 AND target_margin_pct < 100),
+                    pricing_mode TEXT NOT NULL DEFAULT 'margin',
+                    custom_price REAL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                f"""
+                INSERT INTO fruit_cut_recipes_v3 (
+                    id, name, box_spec, packaging_cost, target_margin_pct,
+                    pricing_mode, custom_price, note, created_at, updated_at
+                )
+                SELECT
+                    id, name, box_spec, packaging_cost, target_margin_pct,
+                    {pm_expr}, {cp_expr}, note, {ca_expr}, updated_at
+                FROM fruit_cut_recipes
+                """
+            )
+            conn.execute("DROP TABLE fruit_cut_recipes")
+            conn.execute("ALTER TABLE fruit_cut_recipes_v3 RENAME TO fruit_cut_recipes")
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
+        after_item_count = conn.execute("SELECT COUNT(*) FROM fruit_cut_recipe_items").fetchone()[0]
+        if after_item_count != saved_item_count:
+            raise RuntimeError(
+                f"fruit_cut_recipes 重建后原料明细数量不一致: {saved_item_count} -> {after_item_count}"
+            )
+
+    # 6. v3.0.0 补齐 fruit_cut_recipe_items.price_source
+    item_cols = {r[1] for r in conn.execute("PRAGMA table_info(fruit_cut_recipe_items)").fetchall()}
+    if "price_source" not in item_cols:
+        conn.execute("ALTER TABLE fruit_cut_recipe_items ADD COLUMN price_source TEXT NOT NULL DEFAULT 'manual'")
+        conn.execute(
+            "UPDATE fruit_cut_recipe_items SET price_source = CASE WHEN use_market_price = 1 THEN 'market' ELSE 'manual' END"
+        )
+
+    # 7. v3.0.0 补齐 daily_settlements 新列（小程序收款、当日货品成本、毛利与报表快照）
+    settle_cols = {r[1] for r in conn.execute("PRAGMA table_info(daily_settlements)").fetchall()}
+    new_settle_cols = [
+        ("miniprogram_in", "REAL NOT NULL DEFAULT 0.0"),
+        ("goods_cost", "REAL NOT NULL DEFAULT 0.0"),
+        ("gross_profit", "REAL NOT NULL DEFAULT 0.0"),
+        ("gross_margin_pct", "REAL NOT NULL DEFAULT 0.0"),
+        ("cost_source", "TEXT NOT NULL DEFAULT 'manual'"),
+        ("sales_report_json", "TEXT NOT NULL DEFAULT ''"),
+        ("order_report_json", "TEXT NOT NULL DEFAULT ''"),
+    ]
+    for col_name, col_def in new_settle_cols:
+        if col_name not in settle_cols:
+            conn.execute(f"ALTER TABLE daily_settlements ADD COLUMN {col_name} {col_def}")
+
+    # 8. 初始化常见水果去皮损耗预设（仅在不存在时插入，绝不覆盖门店实测值）
+    for f_name, loss_val in DEFAULT_FRUIT_LOSS_PRESETS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO fruit_loss_presets (fruit_name, loss_pct, source, raw_grams, net_grams, updated_at)
+            VALUES (?, ?, 'default', 0, 0, ?)
+            """,
+            (f_name, loss_val, ts),
+        )
 
 
 def init_schema(db_path: Path | None = None) -> None:

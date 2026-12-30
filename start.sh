@@ -37,7 +37,7 @@ sync_deps() {
 
   RUN_PY="venv/bin/python"
   if [ ! -f "venv/.installed_requirements" ] || ! cmp -s requirements.txt "venv/.installed_requirements"; then
-    echo "[2/3] 正在安装依赖库 (FastAPI / Uvicorn / httpx / BeautifulSoup4 / openpyxl) ..."
+    echo "[2/3] 正在安装依赖库 (FastAPI / Uvicorn / httpx / BeautifulSoup4 / openpyxl / xlrd) ..."
     if ! "$RUN_PY" -m pip install --disable-pip-version-check -q -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple; then
       echo "      清华镜像超时，正在改用官方源重试 ..."
       "$RUN_PY" -m pip install --disable-pip-version-check -q -r requirements.txt
@@ -49,9 +49,20 @@ sync_deps() {
 sync_deps
 echo "[2/3] 运行依赖已就绪"
 
-# ---------- 3. 检查端口 8088 ----------
+# ---------- 3. 检查端口 ----------
+HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8088}"
-URL="http://127.0.0.1:${PORT}"
+SCHEME="http"
+SSL_ARGS=()
+if [ -n "${SSL_CERTFILE:-}" ] && [ -n "${SSL_KEYFILE:-}" ]; then
+  SCHEME="https"
+  SSL_ARGS=(--ssl-certfile "$SSL_CERTFILE" --ssl-keyfile "$SSL_KEYFILE")
+fi
+DISPLAY_HOST="$HOST"
+if [ "$DISPLAY_HOST" = "0.0.0.0" ]; then
+  DISPLAY_HOST="127.0.0.1"
+fi
+URL="${SCHEME}://${DISPLAY_HOST}:${PORT}"
 
 if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
   echo
@@ -62,7 +73,7 @@ if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN >/de
   exit 0
 fi
 
-echo "[3/3] 正在启动本地服务: ${URL}"
+echo "[3/3] 正在启动本地服务: ${URL} (监听 ${HOST}:${PORT})"
 echo "      单一事实源数据库: $(pwd)/fruit_shop.db"
 if [ -n "${DEV_RELOAD:-}" ]; then
   echo "      开发热重载已开启 (DEV_RELOAD=1)"
@@ -88,7 +99,7 @@ while true; do
   FIRST_RUN=0
 
   set +e
-  "$RUN_PY" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT" --log-level info "${RELOAD_ARGS[@]+"${RELOAD_ARGS[@]}"}"
+  "$RUN_PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" --log-level info "${SSL_ARGS[@]+"${SSL_ARGS[@]}"}" "${RELOAD_ARGS[@]+"${RELOAD_ARGS[@]}"}"
   EXIT_CODE=$?
   set -e
 

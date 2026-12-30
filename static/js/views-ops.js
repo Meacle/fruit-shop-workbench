@@ -3,7 +3,7 @@ import { icon } from "/static/js/icons.js";
 import { closeModal, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js";
 
 /* =========================================================================
- * MODULE 4: 每日打烊一键对账 (QR-Code Daily Settlement - Neutral Initial State)
+ * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
  * ========================================================================= */
 export async function renderSettlementView() {
   const root = document.getElementById("view-root");
@@ -14,21 +14,9 @@ export async function renderSettlementView() {
     apiRequest("/api/settlements?limit=30"),
   ]);
 
-  const dayTxRows = preview.day_transactions.length
-    ? preview.day_transactions
-        .map((t) => {
-          const isRec = t.tx_type === "RECHARGE";
-          return `
-            <tr>
-              <td class="font-semibold">${escapeHtml(t.member_name)}</td>
-              <td><span class="badge ${isRec ? "badge-amber" : "badge-emerald"}">${isRec ? "充卡入负债" : "刷卡核销"}</span></td>
-              <td class="text-right num font-bold">${fmtMoney(t.amount)}</td>
-              <td class="text-xs">${escapeHtml(t.payment_method || "-")}</td>
-              <td class="text-xs" style="color: var(--ink-muted);">${escapeHtml(t.note || "-")}</td>
-            </tr>`;
-        })
-        .join("")
-    : `<tr><td colspan="5" class="text-center py-6 text-xs" style="color: var(--ink-muted);">该营业日无会员充卡或核销流水</td></tr>`;
+  let currentOrderReport = preview.order_report || null;
+  let currentSalesReport = preview.sales_report || null;
+  let currentCostSource = preview.cost_source || "manual";
 
   const histRows = historyData.settlements.length
     ? historyData.settlements
@@ -41,11 +29,11 @@ export async function renderSettlementView() {
           <td class="text-right num">${fmtMoney(s.alipay_in)}</td>
           <td class="text-right num">${fmtMoney(s.wechat_in)}</td>
           <td class="text-right num">${fmtMoney(s.cash_in)}</td>
-          <td class="text-right num font-semibold">${fmtMoney(s.total_cash_in)}</td>
-          <td class="text-right num" style="color: var(--amber-ink);">-${fmtMoney(s.member_recharge_total)}</td>
-          <td class="text-right num">${fmtMoney(s.walkin_revenue)}</td>
-          <td class="text-right num" style="color: var(--emerald-ink);">+${fmtMoney(s.member_consume_total)}</td>
-          <td class="text-right num font-bold" style="color: var(--emerald-ink);">${fmtMoney(s.true_total_revenue)}</td>
+          <td class="text-right num">${fmtMoney(s.miniprogram_in || 0)}</td>
+          <td class="text-right num font-bold" style="color: var(--emerald-ink);">${fmtMoney(s.true_total_revenue || s.total_cash_in)}</td>
+          <td class="text-right num">${fmtMoney(s.goods_cost || 0)}</td>
+          <td class="text-right num font-bold" style="color: ${(s.gross_profit || 0) < 0 ? "var(--crimson-ink)" : "var(--brand-orange-hover)"};">${fmtMoney(s.gross_profit || 0)}</td>
+          <td class="text-right num">${fmtNum(s.gross_margin_pct || 0, 1)}%</td>
           <td class="text-xs">${escapeHtml(s.operator)}</td>
         </tr>`
         )
@@ -56,32 +44,33 @@ export async function renderSettlementView() {
     <section class="view-enter flex flex-col gap-6">
       <div class="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h2 class="text-2xl font-bold tracking-tight m-0">每日打烊一键对账</h2>
+          <h2 class="text-2xl font-bold tracking-tight m-0">每日打烊对账与日毛利核算</h2>
           <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
-            适配“安卓平板 + 支付宝碰一碰 / 微信收款码”纯二维码收银：只需填入 3 个收款总额，自动剥离充卡负债并核算真实营收
+            汇总支付宝 / 微信 / 现金 / 小程序收款，支持直接导入小程序订单概况与日销商品表（.xls / .xlsx）精确核算日成本与毛利
           </p>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" id="st-import-orders-btn" class="btn btn-sm btn-outline">
+            ${icon("upload", 14)}
+            <span>导入小程序订单表</span>
+          </button>
+          <input id="st-orders-file" type="file" accept=".xls,.xlsx,.csv" class="hidden" />
+          <button type="button" id="st-import-sales-btn" class="btn btn-sm btn-primary">
+            ${icon("upload", 14)}
+            <span>导入小程序日销表算成本</span>
+          </button>
+          <input id="st-sales-file" type="file" accept=".xls,.xlsx,.csv" class="hidden" />
           <span class="badge ${preview.exists ? "badge-emerald" : "badge-neutral"}">
-            ${preview.exists ? `${escapeHtml(preview.settle_date)} 已完成打烊归档` : `${escapeHtml(preview.settle_date)} 待录入今日收款`}
+            ${preview.exists ? `${escapeHtml(preview.settle_date)} 已归档` : `${escapeHtml(preview.settle_date)} 待录入`}
           </span>
         </div>
       </div>
 
-      ${
-        preview.needs_resync
-          ? `<div class="panel-amber p-3.5 text-xs font-semibold" style="color: var(--amber-ink);">
-              提示：该日期在打烊后发生过会员流水变动，请核对下方三端收款总额并点击【保存当日打烊对账单】完成重新同步。
-            </div>`
-          : ""
-      }
-
-      <!-- Asymmetric 5/7 Split -->
       <div class="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         <form id="settle-form" class="panel p-6 xl:col-span-5 flex flex-col gap-4" novalidate>
           <div class="flex items-center justify-between pb-3 border-b" style="border-color: var(--border-subtle);">
-            <h3 class="text-base font-bold m-0">三端外部收款总额录入</h3>
-            <span class="text-xs num" style="color: var(--ink-muted);">不含会员余额扣款</span>
+            <h3 class="text-base font-bold m-0">当日收款与货品成本录入</h3>
+            <span class="text-xs num" style="color: var(--ink-muted);">四渠道 + 成本</span>
           </div>
 
           <div class="field-group">
@@ -89,19 +78,36 @@ export async function renderSettlementView() {
             <input id="st-date" type="date" required class="field-input num font-semibold" value="${escapeHtml(preview.settle_date)}" />
           </div>
 
-          <div class="field-group">
-            <label class="field-label" for="st-alipay">1. 支付宝碰一碰 / 收款码总入账 (元)</label>
-            <input id="st-alipay" type="number" step="0.01" min="0" class="field-input num text-base font-bold" value="${preview.exists ? preview.alipay_in : ""}" placeholder="对照支付宝商家账单日汇总填入" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="field-group">
+              <label class="field-label" for="st-alipay">支付宝总入账 (元)</label>
+              <input id="st-alipay" type="number" step="0.01" min="0" class="field-input num font-bold" value="${preview.exists ? preview.alipay_in : ""}" placeholder="0.00" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="st-wechat">微信收款码入账 (元)</label>
+              <input id="st-wechat" type="number" step="0.01" min="0" class="field-input num font-bold" value="${preview.exists ? preview.wechat_in : ""}" placeholder="0.00" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="st-cash">现金实收 (元)</label>
+              <input id="st-cash" type="number" step="0.01" min="0" class="field-input num font-bold" value="${preview.exists ? preview.cash_in : ""}" placeholder="0.00" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="st-mp">小程序预计收入 (元)</label>
+              <input id="st-mp" type="number" step="0.01" min="0" class="field-input num font-bold" value="${preview.exists ? preview.miniprogram_in || 0 : ""}" placeholder="可导入订单表带入" />
+            </div>
           </div>
 
-          <div class="field-group">
-            <label class="field-label" for="st-wechat">2. 微信收款二维码总入账 (元)</label>
-            <input id="st-wechat" type="number" step="0.01" min="0" class="field-input num text-base font-bold" value="${preview.exists ? preview.wechat_in : ""}" placeholder="对照微信收款商业版日汇总填入" />
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="st-cash">3. 现金抽屉实收净增额 (元)</label>
-            <input id="st-cash" type="number" step="0.01" min="0" class="field-input num text-base font-bold" value="${preview.exists ? preview.cash_in : ""}" placeholder="无现金收款可留空或填 0" />
+          <div class="p-3.5 rounded-lg flex flex-col gap-2" style="background: var(--bg-subtle);">
+            <div class="flex items-center justify-between gap-2">
+              <label class="field-label m-0" for="st-cost">当日货品成本 (元)</label>
+              <button type="button" id="st-fill-pl-cost" class="pl-mini-link">
+                带入今日进货台账 (${fmtMoney(preview.day_purchase_ledger_total || 0)})
+              </button>
+            </div>
+            <input id="st-cost" type="number" step="0.01" min="0" class="field-input num text-base font-bold" value="${preview.exists ? preview.goods_cost || 0 : preview.day_purchase_ledger_total || 0}" placeholder="0.00" />
+            <div class="text-xs" style="color: var(--ink-muted);" id="st-cost-source-tip">
+              今日食品进货台账共 ${preview.day_purchase_ledger_count || 0} 笔，参考总额 ${fmtMoney(preview.day_purchase_ledger_total || 0)}；如导入小程序日销表将自动按销量核算。
+            </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
@@ -110,7 +116,7 @@ export async function renderSettlementView() {
               <input id="st-operator" type="text" class="field-input" value="${escapeHtml(preview.operator || "店长")}" />
             </div>
             <div class="field-group">
-              <label class="field-label" for="st-note">异常天气或促销备注</label>
+              <label class="field-label" for="st-note">备注</label>
               <input id="st-note" type="text" class="field-input" value="${escapeHtml(preview.note || "")}" placeholder="选填" />
             </div>
           </div>
@@ -123,101 +129,54 @@ export async function renderSettlementView() {
           </button>
         </form>
 
-        <!-- Right: Neutral Pending State vs Live Stripping vs Redline Interception -->
         <div class="xl:col-span-7 flex flex-col gap-5">
-          <!-- Neutral Pending Prompt (Shown only when unopened & no input typed yet) -->
-          <div id="st-pending-banner" class="panel p-4 flex items-start gap-3 hidden" style="background: var(--bg-subtle);">
-            <span style="color: var(--brand-orange);" class="mt-0.5">${icon("clock", 18)}</span>
-            <div class="text-xs leading-relaxed" style="color: var(--ink-secondary);">
-              <div class="text-sm font-bold" style="color: var(--ink-primary);">待录入今日三端收款总额</div>
-              <div class="mt-1">系统已自动拉取当日会员充卡 <strong class="num">${fmtMoney(preview.member_recharge_total)}</strong> 与刷卡核销 <strong class="num">${fmtMoney(preview.member_consume_total)}</strong>。请在左侧填入支付宝、微信收款码及现金总额，实时完成剥离核算。</div>
-            </div>
-          </div>
-
-          <!-- Redline Interception Alert Box (Only triggered when user actually entered numbers or submitted AND total < recharge) -->
-          <div id="st-redline-alert" class="panel-redline p-4 hidden">
-            <div class="flex items-start gap-3">
-              <span style="color: var(--crimson-ink);" class="mt-0.5">${icon("alert", 18)}</span>
-              <div class="text-xs leading-relaxed" style="color: var(--crimson-ink);">
-                <div class="text-sm font-bold">防呆红线拦截：外部总收款小于当日会员充卡总额</div>
-                <div id="st-redline-detail" class="mt-1 font-semibold num"></div>
-                <div class="mt-1">请核查：(1) 是否漏填了微信或支付宝某一边收款总额；(2) 会员充卡资金是否误扫入了个人私人账户。修正后方可保存。</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Calculation Waterfall -->
           <div class="panel p-6 flex flex-col gap-4">
-            <div class="flex items-center justify-between">
-              <h3 class="text-base font-bold m-0">自动剥离与真实营收核算过程</h3>
-              <span class="text-xs" style="color: var(--ink-muted);">实时联动会员账本</span>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div class="p-3.5 rounded-lg" style="background: var(--bg-subtle);">
-                <div class="text-xs" style="color: var(--ink-secondary);">当日三端总收款 (支付宝+微信+现金)</div>
-                <div id="calc-total-cash" class="text-2xl font-bold num mt-1">待录入</div>
+            <h3 class="text-base font-bold m-0">当日营收、成本与毛利实时核算</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="p-4 rounded-lg" style="background: var(--bg-subtle);">
+                <div class="text-xs" style="color: var(--ink-secondary);">当日营业总营收</div>
+                <div id="calc-total-rev" class="text-2xl font-bold num mt-1" style="color: var(--emerald-ink);">¥0.00</div>
               </div>
-              <div class="p-3.5 rounded-lg" style="background: var(--bg-subtle);">
-                <div class="text-xs" style="color: var(--amber-ink);">减：当日会员充卡总额 (${preview.recharge_count} 笔负债剥离)</div>
-                <div id="calc-recharge" class="text-2xl font-bold num mt-1" style="color: var(--amber-ink);">
-                  -${fmtMoney(preview.member_recharge_total)}
-                </div>
+              <div class="p-4 rounded-lg" style="background: var(--amber-soft); border: 1px solid var(--amber-border);">
+                <div class="text-xs" style="color: var(--amber-ink);">当日货品成本</div>
+                <div id="calc-goods-cost" class="text-2xl font-bold num mt-1" style="color: var(--amber-ink);">¥0.00</div>
               </div>
-            </div>
-
-            <div class="p-4 rounded-lg border flex items-center justify-between" style="border-color: var(--border-strong); background: var(--bg-surface);">
-              <div>
-                <div class="text-xs font-semibold" style="color: var(--ink-secondary);">等于：当日真实散客营收</div>
-                <div class="text-xs mt-0.5" style="color: var(--ink-muted);">当日总收款 - 当日会员充卡总额</div>
-              </div>
-              <div id="calc-walkin" class="text-2xl font-bold num">待录入</div>
-            </div>
-
-            <div class="p-3.5 rounded-lg flex items-center justify-between" style="background: var(--bg-subtle);">
-              <div>
-                <div class="text-xs font-semibold" style="color: var(--emerald-ink);">加：当日会员刷卡核销总额 (${preview.consume_count} 笔权责确认)</div>
-                <div class="text-xs mt-0.5" style="color: var(--ink-muted);">从会员储值余额扣款消费</div>
-              </div>
-              <div id="calc-consume" class="text-xl font-bold num" style="color: var(--emerald-ink);">
-                +${fmtMoney(preview.member_consume_total)}
+              <div id="calc-profit-box" class="panel-brand p-4">
+                <div class="text-xs font-bold" style="color: var(--brand-orange-hover);">当日估算毛利 / 毛利率</div>
+                <div id="calc-gross-profit" class="text-2xl font-bold num mt-1" style="color: var(--brand-orange-hover);">¥0.00</div>
+                <div id="calc-gross-margin" class="text-xs font-semibold num mt-0.5" style="color: var(--brand-orange-hover);">0.0%</div>
               </div>
             </div>
-
-            <div id="calc-true-box" class="panel-emerald p-4 flex items-center justify-between">
-              <div>
-                <div class="text-sm font-bold" style="color: var(--emerald-ink);">当日真实总营收 (计入月度经营损益表)</div>
-                <div class="text-xs mt-0.5" style="color: var(--emerald-ink);">当日真实散客营收 + 当日会员核销总额</div>
-              </div>
-              <div id="calc-true-total" class="text-3xl font-bold num" style="color: var(--emerald-ink);">待录入</div>
-            </div>
+            <div id="st-order-summary" class="hidden p-3.5 rounded-lg text-xs" style="background: var(--bg-subtle);"></div>
           </div>
 
-          <!-- Same-day Member Transactions Cross-Check -->
-          <div class="panel overflow-hidden">
-            <div class="px-5 py-3 border-b flex items-center justify-between" style="border-color: var(--border-subtle);">
-              <span class="text-xs font-bold">当日已录入会员充卡与核销明细核对 (${escapeHtml(preview.settle_date)})</span>
-              <button type="button" id="st-jump-members" class="btn btn-sm btn-outline">补录会员充消</button>
+          <div class="panel overflow-hidden" id="st-sales-panel">
+            <div class="px-5 py-3 border-b flex flex-wrap items-center justify-between gap-2" style="border-color: var(--border-subtle);">
+              <span class="text-xs font-bold">小程序日销商品成本明细（未匹配商品填入单价后永久记住）</span>
+              <span class="text-xs num" id="st-sales-badge" style="color: var(--ink-muted);">尚未导入日销报表</span>
             </div>
-            <div class="data-table-wrap" style="max-height: 220px; overflow-y: auto;">
+            <div class="data-table-wrap" style="max-height: 300px; overflow-y: auto;">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>会员</th>
-                    <th>类型</th>
-                    <th class="text-right">金额</th>
-                    <th>收款/扣款方式</th>
-                    <th>备注</th>
+                    <th>商品名称</th>
+                    <th>分类</th>
+                    <th class="text-right">销量</th>
+                    <th class="text-right">销售额</th>
+                    <th class="text-right">单件成本 (元)</th>
+                    <th class="text-right">小计成本</th>
+                    <th>匹配来源</th>
                   </tr>
                 </thead>
-                <tbody>${dayTxRows}</tbody>
+                <tbody id="st-sales-tbody">
+                  <tr><td colspan="7" class="text-center py-6 text-xs" style="color: var(--ink-muted);">点击右上角「导入小程序日销表算成本」上传 .xls / .xlsx 报表</td></tr>
+                </tbody>
               </table>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Historical Settlements Table -->
       <div class="panel overflow-hidden">
         <div class="px-5 py-3.5 border-b flex items-center justify-between" style="border-color: var(--border-subtle);">
           <h3 class="text-sm font-bold m-0">历史每日打烊对账归档台账（点击任意行可加载复核）</h3>
@@ -228,14 +187,14 @@ export async function renderSettlementView() {
             <thead>
               <tr>
                 <th>营业日期</th>
-                <th class="text-right">支付宝入账</th>
-                <th class="text-right">微信码入账</th>
-                <th class="text-right">现金入账</th>
-                <th class="text-right">三端总收款</th>
-                <th class="text-right">剥离会员充卡</th>
-                <th class="text-right">散客真实营收</th>
-                <th class="text-right">加会员核销</th>
-                <th class="text-right">当日真实总营收</th>
+                <th class="text-right">支付宝</th>
+                <th class="text-right">微信</th>
+                <th class="text-right">现金</th>
+                <th class="text-right">小程序</th>
+                <th class="text-right">当日总营收</th>
+                <th class="text-right">当日货品成本</th>
+                <th class="text-right">当日毛利</th>
+                <th class="text-right">毛利率</th>
                 <th>核对人</th>
               </tr>
             </thead>
@@ -249,85 +208,174 @@ export async function renderSettlementView() {
   const aliInp = root.querySelector("#st-alipay");
   const wxInp = root.querySelector("#st-wechat");
   const cashInp = root.querySelector("#st-cash");
-  const submitBtn = root.querySelector("#st-submit-btn");
-  const pendingBanner = root.querySelector("#st-pending-banner");
-  const alertBox = root.querySelector("#st-redline-alert");
-  const alertDetail = root.querySelector("#st-redline-detail");
+  const mpInp = root.querySelector("#st-mp");
+  const costInp = root.querySelector("#st-cost");
   const errEl = root.querySelector("#st-submit-err");
 
-  const rechargeTotal = Number(preview.member_recharge_total || 0);
-  const consumeTotal = Number(preview.member_consume_total || 0);
-  let submitAttempted = false;
-
   const recomputeLive = () => {
-    const rawA = aliInp.value.trim();
-    const rawW = wxInp.value.trim();
-    const rawC = cashInp.value.trim();
-    const hasAnyInput = rawA !== "" || rawW !== "" || rawC !== "" || preview.exists;
+    const rev =
+      Math.max(0, Number(aliInp.value || 0)) +
+      Math.max(0, Number(wxInp.value || 0)) +
+      Math.max(0, Number(cashInp.value || 0)) +
+      Math.max(0, Number(mpInp.value || 0));
+    const cost = Math.max(0, Number(costInp.value || 0));
+    const profit = rev - cost;
+    const margin = rev > 0 ? (profit / rev) * 100 : 0;
 
-    const a = Math.max(0, Number(rawA || 0));
-    const w = Math.max(0, Number(rawW || 0));
-    const c = Math.max(0, Number(rawC || 0));
-    const totalCash = Math.round((a + w + c) * 100) / 100;
-
-    const totalCashEl = root.querySelector("#calc-total-cash");
-    const walkinEl = root.querySelector("#calc-walkin");
-    const trueTotalEl = root.querySelector("#calc-true-total");
-
-    // 初始空状态（未打烊且尚未输入任何金额，也未点击提交）：展示中性“待录入今日收款”状态，不弹红色拦截！
-    if (!hasAnyInput && !submitAttempted) {
-      pendingBanner?.classList.remove("hidden");
-      alertBox?.classList.add("hidden");
-      totalCashEl.textContent = "待录入";
-      totalCashEl.style.color = "var(--ink-muted)";
-      walkinEl.textContent = "待录入";
-      walkinEl.style.color = "var(--ink-muted)";
-      trueTotalEl.textContent = "待录入";
-      if (submitBtn) submitBtn.disabled = false;
-      return;
-    }
-
-    pendingBanner?.classList.add("hidden");
-    totalCashEl.textContent = fmtMoney(totalCash);
-    totalCashEl.style.color = "var(--ink-primary)";
-
-    // 仅当用户实际输入了金额或点击了提交，且 总收款 < 当日充卡额 时，触发红色防呆拦截
-    if (totalCash + 1e-6 < rechargeTotal) {
-      const diff = rechargeTotal - totalCash;
-      alertBox?.classList.remove("hidden");
-      if (alertDetail) {
-        alertDetail.textContent = `当前三端总收款 ${fmtMoney(totalCash)} < 当日会员充卡总额 ${fmtMoney(rechargeTotal)}，差额缺口 ${fmtMoney(diff)}。`;
-      }
-      walkinEl.textContent = "拦截异常";
-      walkinEl.style.color = "var(--crimson-ink)";
-      trueTotalEl.textContent = "待修正收款";
-      if (submitBtn) submitBtn.disabled = true;
+    root.querySelector("#calc-total-rev").textContent = fmtMoney(rev);
+    root.querySelector("#calc-goods-cost").textContent = fmtMoney(cost);
+    const pEl = root.querySelector("#calc-gross-profit");
+    const mEl = root.querySelector("#calc-gross-margin");
+    const box = root.querySelector("#calc-profit-box");
+    pEl.textContent = fmtMoney(profit);
+    mEl.textContent = `${margin.toFixed(1)}%`;
+    if (profit < 0) {
+      box.className = "panel-redline p-4";
+      pEl.style.color = "var(--crimson-ink)";
+      mEl.style.color = "var(--crimson-ink)";
     } else {
-      alertBox?.classList.add("hidden");
-      errEl?.classList.add("hidden");
-      const walkin = totalCash - rechargeTotal;
-      const trueRev = walkin + consumeTotal;
-      walkinEl.textContent = fmtMoney(walkin);
-      walkinEl.style.color = "var(--ink-primary)";
-      trueTotalEl.textContent = fmtMoney(trueRev);
-      if (submitBtn) submitBtn.disabled = false;
+      box.className = "panel-brand p-4";
+      pEl.style.color = "var(--brand-orange-hover)";
+      mEl.style.color = "var(--brand-orange-hover)";
     }
   };
 
-  [aliInp, wxInp, cashInp].forEach((el) =>
-    el?.addEventListener("input", () => {
-      submitAttempted = false;
-      recomputeLive();
-    })
-  );
+  const renderOrderSummary = () => {
+    const el = root.querySelector("#st-order-summary");
+    if (!currentOrderReport) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden");
+    el.innerHTML = `已导入订单表 <strong>${escapeHtml(currentOrderReport.filename || "")}</strong>：有效订单 <span class="num font-bold">${currentOrderReport.valid_count}</span> 笔（剔除取消/退款 <span class="num">${currentOrderReport.excluded_count}</span> 笔），实付总额 <span class="num">${fmtMoney(currentOrderReport.paid_total)}</span>，服务费 <span class="num">${fmtMoney(currentOrderReport.service_fee_total)}</span>，预计收入 <strong class="num" style="color: var(--emerald-ink);">${fmtMoney(currentOrderReport.expected_income_total)}</strong>。`;
+  };
+
+  const renderSalesTable = () => {
+    const tbody = root.querySelector("#st-sales-tbody");
+    const badge = root.querySelector("#st-sales-badge");
+    if (!currentSalesReport || !(currentSalesReport.items || []).length) {
+      badge.textContent = "尚未导入日销报表";
+      return;
+    }
+    badge.textContent = `已匹配 ${currentSalesReport.matched_count} 项 / 未匹配 ${currentSalesReport.unmatched_count} 项 / 合计成本 ${fmtMoney(currentSalesReport.total_goods_cost)}`;
+    tbody.innerHTML = currentSalesReport.items
+      .map(
+        (it, idx) => `
+      <tr>
+        <td class="font-semibold">${escapeHtml(it.product_name)}</td>
+        <td class="text-xs">${escapeHtml(it.category || "-")}</td>
+        <td class="text-right num">${fmtNum(it.qty, 0)}</td>
+        <td class="text-right num">${fmtMoney(it.sales_amount)}</td>
+        <td class="text-right">
+          <div class="inline-flex items-center gap-1">
+            <input type="number" step="0.01" min="0" class="pl-inline-input num text-right" style="width: 78px;" data-sc-cost="${idx}" value="${Number(it.unit_cost || 0).toFixed(2)}" />
+            <button type="button" class="btn btn-sm btn-outline" data-sc-save="${idx}">记住</button>
+          </div>
+        </td>
+        <td class="text-right num font-bold">${fmtMoney(it.line_cost)}</td>
+        <td class="text-xs"><span class="badge ${it.matched ? "badge-emerald" : "badge-amber"}">${escapeHtml(it.source_label)}</span></td>
+      </tr>`
+      )
+      .join("");
+
+    tbody.querySelectorAll("[data-sc-save]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.dataset.scSave);
+        const it = currentSalesReport.items[idx];
+        const val = Math.max(0, Number(tbody.querySelector(`[data-sc-cost="${idx}"]`)?.value || 0));
+        try {
+          await apiRequest("/api/settlements/product-costs", {
+            method: "POST",
+            body: { product_name: it.product_name, category: it.category || "", unit_cost: val },
+          });
+          it.unit_cost = val;
+          it.line_cost = Math.round(val * Number(it.qty || 0) * 100) / 100;
+          it.line_profit = Math.round((Number(it.sales_amount || 0) - it.line_cost) * 100) / 100;
+          it.matched = true;
+          it.cost_source = "cost_map";
+          it.source_label = "已记忆成本";
+          currentSalesReport.matched_count = currentSalesReport.items.filter((x) => x.matched).length;
+          currentSalesReport.unmatched_count = currentSalesReport.items.length - currentSalesReport.matched_count;
+          currentSalesReport.total_goods_cost = Math.round(
+            currentSalesReport.items.reduce((s, x) => s + Number(x.line_cost || 0), 0) * 100
+          ) / 100;
+          costInp.value = currentSalesReport.total_goods_cost.toFixed(2);
+          currentCostSource = "sales_report";
+          renderSalesTable();
+          recomputeLive();
+          toast(`已永久记住【${it.product_name}】单件成本 ${fmtMoney(val)}`, "ok");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    });
+  };
+
+  [aliInp, wxInp, cashInp, mpInp, costInp].forEach((el) => el?.addEventListener("input", recomputeLive));
   recomputeLive();
+  renderOrderSummary();
+  renderSalesTable();
+
+  root.querySelector("#st-fill-pl-cost")?.addEventListener("click", () => {
+    costInp.value = Number(preview.day_purchase_ledger_total || 0).toFixed(2);
+    currentCostSource = "purchase_ledger";
+    recomputeLive();
+    toast("已带入当日食品进货台账参考总额", "ok");
+  });
+
+  const ordersFile = root.querySelector("#st-orders-file");
+  root.querySelector("#st-import-orders-btn")?.addEventListener("click", () => ordersFile.click());
+  ordersFile?.addEventListener("change", async () => {
+    const file = ordersFile.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await apiRequest("/api/settlements/import-orders", { method: "POST", body: fd });
+      currentOrderReport = res;
+      mpInp.value = Number(res.expected_income_total || 0).toFixed(2);
+      if (res.detected_date) {
+        root.querySelector("#st-date").value = res.detected_date;
+      }
+      renderOrderSummary();
+      recomputeLive();
+      toast(`订单表导入成功：预计收入 ${fmtMoney(res.expected_income_total)}（已剔除 ${res.excluded_count} 笔取消/退款）`, "ok", 5000);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      ordersFile.value = "";
+    }
+  });
+
+  const salesFile = root.querySelector("#st-sales-file");
+  root.querySelector("#st-import-sales-btn")?.addEventListener("click", () => salesFile.click());
+  salesFile?.addEventListener("change", async () => {
+    const file = salesFile.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await apiRequest("/api/settlements/import-sales", { method: "POST", body: fd });
+      currentSalesReport = res;
+      costInp.value = Number(res.total_goods_cost || 0).toFixed(2);
+      currentCostSource = "sales_report";
+      if (res.detected_date) {
+        root.querySelector("#st-date").value = res.detected_date;
+      }
+      renderSalesTable();
+      recomputeLive();
+      toast(`日销表导入成功：已匹配 ${res.matched_count} 项，待补成本 ${res.unmatched_count} 项`, res.unmatched_count > 0 ? "warn" : "ok", 5000);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      salesFile.value = "";
+    }
+  });
 
   root.querySelector("#st-date")?.addEventListener("change", (e) => {
     state.settlementDate = e.target.value || todayIso();
     renderSettlementView();
   });
-
-  root.querySelector("#st-jump-members")?.addEventListener("click", () => navigateTo("members"));
 
   root.querySelectorAll("[data-load-sdate]").forEach((tr) => {
     tr.addEventListener("click", () => {
@@ -338,33 +386,26 @@ export async function renderSettlementView() {
 
   root.querySelector("#settle-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    submitAttempted = true;
     errEl?.classList.add("hidden");
-
-    const a = Math.max(0, Number(aliInp.value || 0));
-    const w = Math.max(0, Number(wxInp.value || 0));
-    const c = Math.max(0, Number(cashInp.value || 0));
-    const totalCash = Math.round((a + w + c) * 100) / 100;
-
-    if (totalCash + 1e-6 < rechargeTotal) {
-      recomputeLive();
-      toast("防呆红线拦截：三端收款总额小于当日会员充卡总额，请核查后修正", "error");
-      return;
-    }
-
     try {
       const saved = await apiRequest("/api/settlements", {
         method: "POST",
         body: {
           settle_date: root.querySelector("#st-date").value,
-          alipay_in: a,
-          wechat_in: w,
-          cash_in: c,
+          alipay_in: Math.max(0, Number(aliInp.value || 0)),
+          wechat_in: Math.max(0, Number(wxInp.value || 0)),
+          cash_in: Math.max(0, Number(cashInp.value || 0)),
+          miniprogram_in: Math.max(0, Number(mpInp.value || 0)),
+          goods_cost: Math.max(0, Number(costInp.value || 0)),
+          cost_source: currentCostSource,
+          sales_report_json: currentSalesReport ? JSON.stringify(currentSalesReport) : "",
+          order_report_json: currentOrderReport ? JSON.stringify(currentOrderReport) : "",
           operator: root.querySelector("#st-operator").value,
           note: root.querySelector("#st-note").value,
         },
       });
-      toast(`已完成 ${saved.settle_date} 打烊对账归档，当日真实总营收 ${fmtMoney(saved.true_total_revenue)}`, "ok");
+      state.settlementDate = saved.settle_date;
+      toast(`已保存 ${saved.settle_date} 打烊对账单（营收 ${fmtMoney(saved.true_total_revenue)} / 毛利 ${fmtMoney(saved.gross_profit)}）`, "ok");
       await refreshGlobalMeta();
       await renderSettlementView();
     } catch (err) {
@@ -378,25 +419,28 @@ export async function renderSettlementView() {
 }
 
 /* =========================================================================
- * MODULE 5: 动态毛利定价器、鲜度报损与月度经营损益表 (P&L)
+ * MODULE 5: 鲜度报损与月度经营损益表 (定价已合并至「商品定价中心」)
  * ========================================================================= */
 export async function renderOperationsView() {
   const root = document.getElementById("view-root");
   if (!root) return;
 
+  if (state.opsTab === "pricing") {
+    state.opsTab = "inventory";
+  }
+
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-5">
       <div class="flex flex-wrap items-end justify-between gap-4 no-print">
         <div>
-          <h2 class="text-2xl font-bold tracking-tight m-0">动态毛利定价、鲜度报损与月度损益</h2>
+          <h2 class="text-2xl font-bold tracking-tight m-0">鲜度报损与月度损益</h2>
           <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
-            散装鲜果与零食礼盒分离算价、临期鲜果防损清仓、月度经营损益表一键导出与打印
+            保留水果临期清仓与烂果报损追踪、月度经营损益表一键导出与打印（定价已整合至「商品定价中心」）
           </p>
         </div>
         <div class="seg-bar" role="tablist">
-          <button type="button" class="seg-tab ${state.opsTab === "pricing" ? "active" : ""}" data-ops-tab="pricing">1. 动态毛利定价器</button>
-          <button type="button" class="seg-tab ${state.opsTab === "inventory" ? "active" : ""}" data-ops-tab="inventory">2. 进货批次与临期报损</button>
-          <button type="button" class="seg-tab ${state.opsTab === "pnl" ? "active" : ""}" data-ops-tab="pnl">3. 月度经营损益表 (P&L)</button>
+          <button type="button" class="seg-tab ${state.opsTab === "inventory" ? "active" : ""}" data-ops-tab="inventory">1. 水果批次与临期报损</button>
+          <button type="button" class="seg-tab ${state.opsTab === "pnl" ? "active" : ""}" data-ops-tab="pnl">2. 月度经营损益表 (P&L)</button>
         </div>
       </div>
       <div id="ops-subview-slot"></div>
@@ -411,12 +455,10 @@ export async function renderOperationsView() {
   });
 
   const slot = document.getElementById("ops-subview-slot");
-  if (state.opsTab === "pricing") {
-    await renderPricingSubView(slot);
-  } else if (state.opsTab === "inventory") {
-    await renderInventorySubView(slot);
-  } else {
+  if (state.opsTab === "pnl") {
     await renderPnlSubView(slot);
+  } else {
+    await renderInventorySubView(slot);
   }
 }
 
@@ -1228,10 +1270,9 @@ async function renderPnlSubView(slot) {
             <div class="flex flex-col divide-y text-sm" style="border-color: var(--border-subtle);">
               <div class="py-3 flex items-center justify-between">
                 <div>
-                  <span class="font-bold">1. 本月真实总营收 (权责发生制/核销制)</span>
+                  <span class="font-bold">1. 本月营业总营收</span>
                   <div class="text-xs num mt-0.5" style="color: var(--ink-muted);">
-                    散客真实营收 ${fmtMoney(pnl.revenue.walkin_revenue)} + 会员刷卡核销 ${fmtMoney(pnl.revenue.member_consume)}
-                    (附：同期总收款现金流 ${fmtMoney(pnl.revenue.total_cash_in)})
+                    每日打烊对账收款汇总（已归档 ${pnl.revenue.settled_days || 0} 天）
                   </div>
                 </div>
                 <span class="num font-bold text-base" style="color: var(--emerald-ink);">${fmtMoney(pnl.revenue.true_revenue)}</span>
@@ -1239,9 +1280,9 @@ async function renderPnlSubView(slot) {
 
               <div class="py-3 flex items-center justify-between">
                 <div>
-                  <span class="font-semibold">2. 减：本月进货及包材总成本</span>
+                  <span class="font-semibold">2. 减：本月进货总成本</span>
                   <div class="text-xs num mt-0.5" style="color: var(--ink-muted);">
-                    水果 ${fmtMoney(pnl.purchase_cost.by_category["水果"])} / 果切 ${fmtMoney(pnl.purchase_cost.by_category["果切"])} / 零食 ${fmtMoney(pnl.purchase_cost.by_category["零食"])} / 包材 ${fmtMoney(pnl.purchase_cost.by_category["包材"])}
+                    食品进货台账 ${fmtMoney(pnl.purchase_cost.purchase_ledger_total || 0)} · 批次库 ${fmtMoney(pnl.purchase_cost.inventory_batch_total || 0)}
                   </div>
                 </div>
                 <span class="num font-semibold">-${fmtMoney(pnl.purchase_cost.total)}</span>
@@ -1278,11 +1319,6 @@ async function renderPnlSubView(slot) {
               <div class="text-3xl font-bold num" style="color: ${isProfit ? "var(--emerald-ink)" : "var(--crimson-ink)"};">
                 ${fmtMoney(pnl.net_profit)}
               </div>
-            </div>
-
-            <div class="panel-redline p-3.5 text-xs leading-relaxed" style="color: var(--crimson-ink);">
-              <strong>备付金安全留存提示：</strong>当前全店未消费会员卡总负债 <span class="num font-bold">${fmtMoney(pnl.prepaid_liability)}</span>，
-              账户须始终留足 <strong>65% 进货备付金红线 (<span class="num">${fmtMoney(pnl.reserve_redline)}</span>)</strong>，专款保障日常鲜果采购与会员消费兑付。
             </div>
           </div>
         </div>
@@ -1405,8 +1441,20 @@ export async function renderSettingsView() {
             </div>
           </div>
 
-          <div class="p-3.5 rounded-lg text-xs leading-relaxed" style="background: var(--bg-subtle); color: var(--ink-secondary);">
-            说明：会员预付卡 <strong>65% 进货备付金红线</strong> 为系统核心防呆风控规则，始终自动执行以保障鲜果采购资金安全。
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t" style="border-color: var(--border-subtle);">
+            <div class="field-group">
+              <label class="field-label" for="cfg-snack-yellow">零食临期黄标预警 (天)</label>
+              <input id="cfg-snack-yellow" type="number" min="1" max="365" required class="field-input num" value="${s.snack_warn_yellow_days ?? 45}" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="cfg-snack-red">零食临期红标清仓 (天)</label>
+              <input id="cfg-snack-red" type="number" min="1" max="365" required class="field-input num" value="${s.snack_warn_red_days ?? 30}" />
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="cfg-mp-img">小程序导出默认主图链接 (无主图商品自动填充)</label>
+            <input id="cfg-mp-img" type="text" class="field-input num text-xs" value="${escapeHtml(s.miniprogram_default_image_url || "")}" />
           </div>
 
           <p id="cfg-err" class="field-error hidden"></p>
@@ -1560,6 +1608,9 @@ export async function renderSettingsView() {
           default_rent: Number(root.querySelector("#cfg-rent").value || 833),
           elec_unit_price: Number(root.querySelector("#cfg-elec").value || 0.7),
           shrinkage_warn_ratio: Number(root.querySelector("#cfg-warn").value || 10) / 100.0,
+          snack_warn_yellow_days: Number(root.querySelector("#cfg-snack-yellow").value || 45),
+          snack_warn_red_days: Number(root.querySelector("#cfg-snack-red").value || 30),
+          miniprogram_default_image_url: root.querySelector("#cfg-mp-img").value.trim(),
         },
       });
       toast("门店基础参数已保存生效", "ok");

@@ -6,7 +6,8 @@
   <title>TATA果物商店 · 本地经营工作台</title>
   <script src="/static/vendor/tailwind.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
-  <link rel="stylesheet" href="/static/css/workbench.css" />
+  <script src="/static/vendor/html5-qrcode.min.js?v=3.0.0"></script>
+  <link rel="stylesheet" href="/static/css/workbench.css?v=3.0.0" />
 </head>
 <body>
   <div class="app-shell">
@@ -36,7 +37,7 @@
           </p>
         </div>
 
-        <!-- Core Module Navigation -->
+        <!-- Core Module Navigation (7 Core + Settings) -->
         <nav class="flex flex-col gap-1.5" id="main-nav" aria-label="主功能导航">
           <button type="button" class="nav-item active" data-view="dashboard">
             <span class="flex items-center gap-2.5">
@@ -56,32 +57,33 @@
               <span>食品进货台账</span>
             </span>
           </button>
-          <button type="button" class="nav-item" data-view="fruitcut">
+          <button type="button" class="nav-item" data-view="pricing">
             <span class="flex items-center gap-2.5">
-              <span data-icon="layers"></span>
-              <span>果切成本核算</span>
+              <span data-icon="tag"></span>
+              <span>商品定价中心</span>
             </span>
-            <span class="badge badge-brand">BOM</span>
+            <span class="badge badge-brand">双口径</span>
           </button>
-          <button type="button" class="nav-item" data-view="members">
+          <button type="button" class="nav-item" data-view="snacks">
             <span class="flex items-center gap-2.5">
-              <span data-icon="card"></span>
-              <span>会员充卡与核销</span>
+              <span data-icon="barcode"></span>
+              <span>零食管理</span>
             </span>
+            <span id="nav-badge-snacks" class="badge badge-crimson hidden num">0</span>
           </button>
           <button type="button" class="nav-item" data-view="settlement">
             <span class="flex items-center gap-2.5">
               <span data-icon="settle"></span>
-              <span>每日打烊一键对账</span>
+              <span>每日打烊对账</span>
             </span>
             <span id="nav-badge-settle" class="badge badge-amber hidden">待打烊</span>
           </button>
           <button type="button" class="nav-item" data-view="operations">
             <span class="flex items-center gap-2.5">
               <span data-icon="calc"></span>
-              <span>定价 / 鲜度 / 损益</span>
+              <span>鲜度报损 / 月度损益</span>
             </span>
-            <span id="nav-badge-expiry" class="badge badge-crimson hidden num">0</span>
+            <span id="nav-badge-expiry" class="badge badge-amber hidden num">0</span>
           </button>
           <div class="my-1 border-t" style="border-color: var(--border-subtle);"></div>
           <button type="button" class="nav-item" data-view="settings">
@@ -113,7 +115,7 @@
         <div id="demo-top-banner" class="panel-amber px-4 py-2.5 mb-5 flex flex-wrap items-center justify-between gap-3 hidden no-print">
           <div class="flex items-center gap-2 text-xs font-medium" style="color: var(--amber-ink);">
             <span data-icon="alert"></span>
-            <span>当前账本包含 TATA果物商店 演示数据（含模拟储值卡、近 13 日打烊账单与临期预警）。正式营业前可在门店设置页一键清空。</span>
+            <span>当前账本包含 TATA果物商店 演示数据（食品进货台账与零食库为真实数据，不受清空演示影响）。正式营业前可在门店设置页一键清空。</span>
           </div>
           <button type="button" id="banner-clear-demo-btn" class="btn btn-sm btn-amber">
             <span>前往清空正式启用</span>
@@ -140,6 +142,6 @@
   <!-- Toast Notification Stack -->
   <div id="toast-root" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js?v=3.0.0"></script>
 </body>
 </html>

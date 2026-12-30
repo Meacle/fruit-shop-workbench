@@ -5,6 +5,24 @@
 
 ---
 
+## 更新日志（v3.0.0）
+
+1. **合并「商品定价中心」（果切多拼 BOM + 整果/礼盒定价）**：
+   - **双口径动态定价 + 自定义售价反推**：同时展示并互算「销售毛利率 (0% - 99%)」与「成本加价率 (不封顶，支持 600%+ 高毛利品)」；支持直接填入售价反向算出实际毛利率、加价率与单份净毛利，低于成本自动标红预警。
+   - **果切配方精简与提效**：去掉单盒包材成本输入框（包材统一归入月度杂费）；原料定价模式默认改为「手动进价」，并新增「引用进货台账最近单价」；去皮损耗同时支持「按品名自动匹配预设」与「毛重/净重实测称重反算并记忆」；配方库新增添加日期、搜索排序与明确的「修改 / 删除」按钮。
+2. **新增独立「零食管理」板块（三合一扫码入库 + 45天/30天临期预警 + 小程序模板导出）**：
+   - 集成离线 `html5-qrcode.min.js`，支持① 局域网 HTTPS 摄像头实时连扫（配套 `start_lan_https.sh` / `start_lan_https.bat`）、② 手机原生相机拍照识码（免 HTTPS）、③ USB/蓝牙无线扫码枪回车即配。
+   - 零食临期默认提前 **45 天黄标 / 30 天红标**（门店设置可调），并支持一键导出严格符合小程序后台 9 列格式的 `.xlsx` 商品导入模板（体积 `< 200KB`）。
+3. **每日打烊对账升级为「收支与日成本毛利核算」**：
+   - 支持直接导入小程序导出的 `.xls / .xlsx` **订单概况表**（按预计收入汇总并剔除取消/退款单）与 **日销商品表**（按果切配方 -> 零食库 -> 进货台账 -> 成本记忆表优先级自动匹配单件成本，未匹配项填入一次永久记住）。
+   - 同时保留当日食品进货台账总额参考与一键带入。
+4. **整项移除「会员充卡与核销」界面与备付金红线耦合**：
+   - 左侧导航精简为 7 个核心模块 + 门店设置；综合看板与月度损益表同步清理会员负债与 65% 备付金红线，改为聚焦营业总营收、食品进货台账总额、估算毛利与水果+零食临期预警；底层保留历史表结构以兼容旧 `.db` 备份。
+5. **版本防缓存与云部署友好化**：
+   - 所有前端入口与 ES 模块引用附加 `?v=3.0.0` 防缓存参数；`start.sh` 支持 `HOST`、`PORT`、`SSL_CERTFILE`、`SSL_KEYFILE` 环境变量，便于本机运行、局域网 HTTPS 扫码及后续云服务器部署。
+
+---
+
 ## 更新日志（v2.1.0）
 
 1. **融合「食品进货台账」为内置一级模块**：在 `fruit_shop.db` 中新增独立 `purchase_ledger` 表（保留全部原有表与数据）；支持 13 列纯文本极速录单、数量/单价/运费/金额双向自动计算与抹零实付精度保护、桌面端行内编辑与窄屏卡片流、横向 A4 标准 13 列 `.xlsx` 导出（`openpyxl`），以及旧台账 JSON 备份幂等导入；已剥离旧版口令弹窗、token、云端轮询及外网 CDN。
@@ -42,8 +60,10 @@
 ```text
 fruit-shop-workbench/
 ├── start.bat                  # Windows 双击一键启动脚本（含热更新自动重启循环）
-├── start.sh                   # macOS / Linux 一键启动脚本（含热更新自动重启循环）
-├── requirements.txt           # Python 依赖清单 (fastapi, uvicorn, httpx, beautifulsoup4, python-multipart, openpyxl)
+├── start.sh                   # macOS / Linux 一键启动脚本（支持 HOST/PORT/SSL 与热更新重启）
+├── start_lan_https.bat        # Windows 局域网 HTTPS 启动脚本（供手机/Pad 实时摄像头扫码）
+├── start_lan_https.sh         # macOS / Linux 局域网 HTTPS 启动脚本（供手机/Pad 实时摄像头扫码）
+├── requirements.txt           # Python 依赖清单 (fastapi, uvicorn, httpx, bs4, python-multipart, openpyxl, xlrd)
 ├── .gitignore                 # 严格忽略本地 *.db 数据库、backups/、venv/ 与缓存文件
 ├── README.md                  # 完整项目说明与图文操作手册
 ├── docs/
@@ -52,7 +72,9 @@ fruit-shop-workbench/
 │   ├── __init__.py
 │   ├── main.py                # FastAPI 入口、静态资源挂载与全模块 REST API
 │   ├── database.py            # SQLite 表结构定义、增量迁移、在线原子备份与恢复
-│   ├── ledger.py              # 核销制营收引擎、65% 备付金红线、打烊剥离、果切 BOM 与月度 P&L 核算
+│   ├── ledger.py              # 双口径定价、果切 BOM、打烊日成本毛利与月度 P&L 核算
+│   ├── miniprogram.py         # 小程序 .xls/.xlsx 订单与日销报表解析及 9 列商品模板导出
+│   ├── snacks.py              # 零食条码商品库、批次库存与 45天/30天临期预警引擎
 │   ├── purchase_ledger.py     # 食品进货台账校验、筛选、13 列 Excel 导出与 JSON 备份幂等导入
 │   ├── updater.py             # 应用内在线热更新（检查、自动备份、Git 快进 / ZIP 覆盖与重启）
 │   ├── scraper.py             # 凌家塘市场果品行情爬虫、去重归并、模拟行情与 CSV 导入解析
@@ -67,17 +89,20 @@ fruit-shop-workbench/
 │   │   ├── state.js           # 全局状态管理、弹窗/提示与侧边栏预警角标同步
 │   │   ├── views-core.js      # 综合看板、凌家塘每日行情、会员充卡与核销账本
 │   │   ├── views-purchase.js  # 独立模块：食品进货台账（双向算价、行内编辑、导出与导入）
-│   │   ├── views-bom.js       # 独立模块：果切成本核算 (多果品 BOM 与配方库)
-│   │   ├── views-ops.js       # 每日打烊一键对账、动态毛利定价器、临期报损、月度损益表与门店设置/热更新
+│   │   ├── views-bom.js       # 独立模块：商品定价中心（果切 BOM + 整果/礼盒双口径定价）
+│   │   ├── views-snacks.js    # 独立模块：零食管理（三合一扫码入库、临期预警与小程序模板导出）
+│   │   ├── views-ops.js       # 每日打烊对账、水果鲜度报损、月度损益表与门店设置/热更新
 │   │   ├── charts.js          # Chart.js 14天趋势双折线图、每日报损柱状图与单品历史比价曲线
 │   │   ├── api.js             # 统一 REST 客户端与人民币金额格式化
 │   │   └── icons.js           # 统一 1.75px 线宽几何矢量图标库
 │   └── vendor/
 │       ├── tailwind.js        # 离线化 Tailwind 运行时
-│       └── chart.umd.min.js   # 离线化 Chart.js 4
+│       ├── chart.umd.min.js   # 离线化 Chart.js 4
+│       └── html5-qrcode.min.js # 离线化条码/二维码扫描库
 └── tests/
-    ├── verify_workbench.py       # 凌家塘抓取、BOM 算价、打烊防呆与静态去敏全链路校验脚本
-    └── verify_purchase_ledger.py # 进货台账迁移、导入、Excel 格式、抹零精度保护与热更新校验脚本
+    ├── verify_workbench.py       # 静态预检、看板、BOM、双口径定价、对账与损益表校验脚本
+    ├── verify_purchase_ledger.py # 进货台账迁移、导入、Excel 格式、抹零精度保护与热更新校验脚本
+    └── verify_v3_features.py     # v3.0.0 双口径定价、零食预警、小程序报表与模板导出校验脚本
 ```
 
 > **本地数据隔离说明**：`fruit_shop.db` 与 `backups/` 仅在本机运行时自动生成，已被 `.gitignore` 严格忽略，不会随代码仓库上传。新环境拉取代码首次启动后，系统将自动初始化库表并写入完整演示种子数据。
@@ -235,4 +260,5 @@ $$\text{当日真实总营收} = \text{当日真实散客营收} + \text{当日�
 ```powershell
 python tests/verify_workbench.py
 python tests/verify_purchase_ledger.py
+python tests/verify_v3_features.py
 ```

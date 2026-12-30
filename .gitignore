@@ -23,6 +23,7 @@ dist/
 .env.*
 .restart_requested
 .update_commit
+certs/
 .DS_Store
 Thumbs.db
 desktop.ini
