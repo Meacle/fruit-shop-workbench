@@ -1,7 +1,8 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
-import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
-import { openRestockModal } from "/static/js/views-oa.js?v=3.2.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
+import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
+import { openRestockModal } from "/static/js/views-oa.js?v=4.0.0";
+import { renderSuppliersRadarSubView } from "/static/js/views-supply.js?v=4.0.0";
 
 /* =========================================================================
  * MODULE: 食品进货台账 (Food Purchase Ledger)
@@ -175,6 +176,34 @@ export async function renderPurchaseLedgerView() {
   const root = document.getElementById("view-root");
   if (!root) return;
 
+  if (state.purchaseTab === "suppliers") {
+    root.innerHTML = `
+      <section class="view-enter flex flex-col gap-5">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 class="text-2xl font-bold tracking-tight m-0">食品进货台账与供应链</h2>
+            <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
+              管理供应商档案并与凌家塘最新行情比对，超过行情 15% 自动标红提醒。
+            </p>
+          </div>
+          <div class="seg-bar" role="tablist">
+            <button type="button" class="seg-tab" data-pl-tab="ledger">1. 13 列合规进货台账</button>
+            <button type="button" class="seg-tab active" data-pl-tab="suppliers">2. 供应商档案与比价雷达</button>
+          </div>
+        </div>
+        <div id="pl-suppliers-slot"></div>
+      </section>
+    `;
+    root.querySelectorAll("[data-pl-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.purchaseTab = btn.dataset.plTab;
+        renderPurchaseLedgerView();
+      });
+    });
+    await renderSuppliersRadarSubView(document.getElementById("pl-suppliers-slot"));
+    return;
+  }
+
   let allRecords = [];
   let suppliers = [];
   let amountManual = false;
@@ -203,6 +232,10 @@ export async function renderPurchaseLedgerView() {
           </p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <div class="seg-bar" role="tablist">
+            <button type="button" class="seg-tab active" data-pl-tab="ledger">1. 13 列合规进货台账</button>
+            <button type="button" class="seg-tab" data-pl-tab="suppliers">2. 供应商档案与比价雷达</button>
+          </div>
           <button type="button" id="pl-restock-btn" class="btn btn-primary">
             ${icon("plus", 15)}
             <span>提报缺货 / 耗材</span>
@@ -1129,6 +1162,13 @@ export async function renderPurchaseLedgerView() {
     }
     const delBtn = e.target.closest("[data-pl-delete]");
     if (delBtn) openDeleteConfirm(Number(delBtn.dataset.plDelete));
+  });
+
+  root.querySelectorAll("[data-pl-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.purchaseTab = btn.dataset.plTab;
+      renderPurchaseLedgerView();
+    });
   });
 
   await loadRecords(false);

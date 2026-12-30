@@ -1,30 +1,72 @@
-import { apiRequest, escapeHtml, setAuthHooks } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
+import { apiRequest, escapeHtml, setAuthHooks } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
 import {
   applyNavPermissions,
   applyTheme,
   clearAuthUser,
+  closeMobileDrawer,
   closeModal,
   getFirstAllowedView,
   navigateTo,
+  openMobileDrawer,
   openModal,
   refreshGlobalMeta,
   setAuthUser,
   state,
   toast,
-} from "/static/js/state.js?v=3.2.0";
-import { renderAdminView } from "/static/js/views-admin.js?v=3.2.0";
-import { renderFruitCutBomView, renderPricingCenterView } from "/static/js/views-bom.js?v=3.2.0";
-import { renderDashboardView, renderMarketView } from "/static/js/views-core.js?v=3.2.0";
-import { renderOaView } from "/static/js/views-oa.js?v=3.2.0";
-import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js?v=3.2.0";
-import { renderPurchaseLedgerView } from "/static/js/views-purchase.js?v=3.2.0";
-import { renderSnacksView } from "/static/js/views-snacks.js?v=3.2.0";
+} from "/static/js/state.js?v=4.0.0";
+import { renderAdminView } from "/static/js/views-admin.js?v=4.0.0";
+import { renderFruitCutBomView, renderPricingCenterView } from "/static/js/views-bom.js?v=4.0.0";
+import { renderDashboardView, renderMarketView } from "/static/js/views-core.js?v=4.0.0";
+import { renderGiftsView } from "/static/js/views-gifts.js?v=4.0.0";
+import { renderLabelsView } from "/static/js/views-labels.js?v=4.0.0";
+import { renderOaView } from "/static/js/views-oa.js?v=4.0.0";
+import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js?v=4.0.0";
+import { renderPurchaseLedgerView } from "/static/js/views-purchase.js?v=4.0.0";
+import { renderSnacksView } from "/static/js/views-snacks.js?v=4.0.0";
 
 function hydrateStaticIcons() {
   document.querySelectorAll("[data-icon]").forEach((el) => {
     el.innerHTML = icon(el.dataset.icon, 16);
   });
+}
+
+function enhanceMobileTables(container) {
+  if (!container) return;
+  container.querySelectorAll("table.data-table, table.shift-grid-table").forEach((table) => {
+    if (table.classList.contains("pl-table") || table.classList.contains("no-mobile-card")) return;
+    const headers = Array.from(table.querySelectorAll("thead tr th")).map((th) =>
+      (th.textContent || "").replace(/\s+/g, " ").trim()
+    );
+    if (!headers.length) return;
+    table.classList.add("mobile-card-table");
+    table.querySelectorAll("tbody tr").forEach((tr) => {
+      const cells = Array.from(tr.children).filter((el) => el.tagName === "TD");
+      if (cells.length === 1 && cells[0].hasAttribute("colspan")) return;
+      cells.forEach((td, idx) => {
+        if (!td.dataset.label && headers[idx]) {
+          td.dataset.label = headers[idx];
+        }
+      });
+    });
+  });
+}
+
+function startMobileTableObserver() {
+  const root = document.getElementById("view-root");
+  if (!root || root.dataset.mobileObs === "1") return;
+  root.dataset.mobileObs = "1";
+  let timer = null;
+  const run = () => {
+    timer = null;
+    enhanceMobileTables(root);
+  };
+  const obs = new MutationObserver(() => {
+    if (timer) return;
+    timer = setTimeout(run, 40);
+  });
+  obs.observe(root, { childList: true, subtree: true });
+  enhanceMobileTables(root);
 }
 
 function showBoxError(id, msg) {
@@ -174,7 +216,7 @@ async function performLogout() {
   showLoginGate({
     showDefaultHint: Boolean(st?.show_default_admin_hint),
     shopName: st?.shop_name || "",
-    version: st?.app_version || "3.2.0",
+    version: st?.app_version || "4.0.0",
   });
   toast("已安全退出登录", "ok");
 }
@@ -187,7 +229,7 @@ function bindAuthEvents() {
         errorMsg: "登录状态已失效或服务已重启，请重新登录",
         showDefaultHint: Boolean(st?.show_default_admin_hint),
         shopName: st?.shop_name || "",
-        version: st?.app_version || "3.2.0",
+        version: st?.app_version || "4.0.0",
       });
     },
     onPasswordChangeRequired: () => {
@@ -268,6 +310,7 @@ function bindAuthEvents() {
 
 async function initApp() {
   hydrateStaticIcons();
+  startMobileTableObserver();
   applyTheme(state.theme);
   bindAuthEvents();
 
@@ -280,6 +323,8 @@ async function initApp() {
     pricing: renderPricingCenterView,
     fruitcut: renderFruitCutBomView,
     snacks: renderSnacksView,
+    gifts: renderGiftsView,
+    labels: renderLabelsView,
     settlement: renderSettlementView,
     operations: renderOperationsView,
     settings: renderSettingsView,
@@ -311,12 +356,34 @@ async function initApp() {
     navigateTo("settings");
   });
 
-  // Escape key closes modal
+  // Mobile drawer & bottom fixed navigation
+  document.getElementById("mobile-menu-btn")?.addEventListener("click", openMobileDrawer);
+  document.getElementById("mobile-more-btn")?.addEventListener("click", openMobileDrawer);
+  document.getElementById("mobile-drawer-close-btn")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("mobile-drawer-backdrop")?.addEventListener("click", closeMobileDrawer);
+  document.getElementById("mobile-theme-btn")?.addEventListener("click", () => {
+    const next = state.theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    if (state.user) navigateTo(state.currentView);
+  });
+  document.querySelectorAll("#mobile-bottom-nav .mnav-item[data-mobile-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      navigateTo(btn.dataset.mobileView);
+    });
+  });
+
+  // Escape key closes modal and mobile drawer
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeModal();
+      closeMobileDrawer();
     }
   });
+
+  // Register Service Worker for PWA offline shell
+  if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 
   // Strict boot auth check before showing workbench
   const st = await apiRequest("/api/auth/status", { skipAuthRedirect: true }).catch(() => null);
@@ -324,7 +391,7 @@ async function initApp() {
     showLoginGate({
       showDefaultHint: Boolean(st?.show_default_admin_hint),
       shopName: st?.shop_name || "TATA果物商店",
-      version: st?.app_version || "3.2.0",
+      version: st?.app_version || "4.0.0",
     });
     return;
   }
@@ -343,7 +410,7 @@ async function initApp() {
     showLoginGate({
       showDefaultHint: Boolean(st?.show_default_admin_hint),
       shopName: st?.shop_name || "TATA果物商店",
-      version: st?.app_version || "3.2.0",
+      version: st?.app_version || "4.0.0",
     });
   }
 }

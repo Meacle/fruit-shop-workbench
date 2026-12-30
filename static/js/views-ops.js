@@ -1,6 +1,8 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
-import { canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
+import { canViewFinance, closeModal, hasAnyPerm, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
+import { openDailyBriefModal } from "/static/js/views-oa.js?v=4.0.0";
+import { renderStocktakeSubView } from "/static/js/views-supply.js?v=4.0.0";
 
 /* =========================================================================
  * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
@@ -61,6 +63,10 @@ export async function renderSettlementView() {
             <span>导入小程序日销表算成本</span>
           </button>
           <input id="st-sales-file" type="file" accept=".xls,.xlsx,.csv" class="hidden" />
+          <button type="button" id="st-daily-brief-btn" class="btn btn-sm btn-outline">
+            ${icon("share", 14)}
+            <span>生成日报</span>
+          </button>
           <span class="badge ${preview.exists ? "badge-emerald" : "badge-neutral"}">
             ${preview.exists ? `${escapeHtml(preview.settle_date)} 已归档` : `${escapeHtml(preview.settle_date)} 待录入`}
           </span>
@@ -378,6 +384,10 @@ export async function renderSettlementView() {
     renderSettlementView();
   });
 
+  root.querySelector("#st-daily-brief-btn")?.addEventListener("click", () => {
+    openDailyBriefModal(preview.settle_date);
+  });
+
   root.querySelectorAll("[data-load-sdate]").forEach((tr) => {
     tr.addEventListener("click", () => {
       state.settlementDate = tr.dataset.loadSdate;
@@ -428,32 +438,36 @@ export async function renderOperationsView() {
 
   const canInv = hasPerm("inventory:view");
   const canPnl = hasPerm("pnl:view");
-  if (!canInv && !canPnl) {
-    root.innerHTML = `<section class="panel p-8 text-center text-xs" style="color: var(--ink-muted);">当前账号无权查看鲜度报损或月度损益表</section>`;
+  const canStocktake = hasAnyPerm("inventory:view", "snacks:view");
+  if (!canInv && !canPnl && !canStocktake) {
+    root.innerHTML = `<section class="panel p-8 text-center text-xs" style="color: var(--ink-muted);">当前账号无权查看鲜度报损、盘点或月度损益表</section>`;
     return;
   }
 
   if (state.opsTab === "pricing") {
-    state.opsTab = canInv ? "inventory" : "pnl";
+    state.opsTab = canInv ? "inventory" : canPnl ? "pnl" : "stocktake";
   }
-  if (state.opsTab === "inventory" && !canInv && canPnl) {
-    state.opsTab = "pnl";
-  } else if (state.opsTab === "pnl" && !canPnl && canInv) {
-    state.opsTab = "inventory";
+  if (state.opsTab === "inventory" && !canInv) {
+    state.opsTab = canPnl ? "pnl" : "stocktake";
+  } else if (state.opsTab === "pnl" && !canPnl) {
+    state.opsTab = canInv ? "inventory" : "stocktake";
+  } else if (state.opsTab === "stocktake" && !canStocktake) {
+    state.opsTab = canInv ? "inventory" : "pnl";
   }
 
   root.innerHTML = `
     <section class="view-enter flex flex-col gap-5">
       <div class="flex flex-wrap items-end justify-between gap-4 no-print">
         <div>
-          <h2 class="text-2xl font-bold tracking-tight m-0">鲜度报损与月度损益</h2>
+          <h2 class="text-2xl font-bold tracking-tight m-0">鲜度报损、盘点与月度损益</h2>
           <p class="text-xs mt-1 m-0" style="color: var(--ink-secondary);">
-            保留水果临期清仓与烂果报损追踪、月度经营损益表一键导出与打印（定价已整合至「商品定价中心」）
+            水果临期清仓与烂果报损追踪、月度经营损益表导出、以及鲜果与零食周期盘点校准
           </p>
         </div>
-        <div class="seg-bar" role="tablist">
+        <div class="seg-bar flex-wrap" role="tablist">
           ${canInv ? `<button type="button" class="seg-tab ${state.opsTab === "inventory" ? "active" : ""}" data-ops-tab="inventory">1. 水果批次与临期报损</button>` : ""}
           ${canPnl ? `<button type="button" class="seg-tab ${state.opsTab === "pnl" ? "active" : ""}" data-ops-tab="pnl">2. 月度经营损益表 (P&L)</button>` : ""}
+          ${canStocktake ? `<button type="button" class="seg-tab ${state.opsTab === "stocktake" ? "active" : ""}" data-ops-tab="stocktake">3. 周期库存盘点</button>` : ""}
         </div>
       </div>
       <div id="ops-subview-slot"></div>
@@ -470,6 +484,8 @@ export async function renderOperationsView() {
   const slot = document.getElementById("ops-subview-slot");
   if (state.opsTab === "pnl") {
     await renderPnlSubView(slot);
+  } else if (state.opsTab === "stocktake") {
+    await renderStocktakeSubView(slot);
   } else {
     await renderInventorySubView(slot);
   }
@@ -1399,13 +1415,14 @@ export async function renderSettingsView() {
 
   const canCfgEdit = hasPerm("settings:edit");
   const canCfgBackup = hasPerm("settings:backup");
-  const [data, updStatus] = await Promise.all([
+  const [data, updStatus, healthDetail] = await Promise.all([
     apiRequest("/api/settings"),
     apiRequest("/api/system/update/status").catch(() => null),
+    apiRequest("/api/system/health-detail").catch(() => null),
   ]);
   const s = data.settings;
   const upd = updStatus || {
-    app_version: "3.2.0",
+    app_version: "4.0.0",
     is_git_repo: false,
     branch: s.update_branch || "main",
     local_commit_short: "未知",
@@ -1553,6 +1570,44 @@ export async function renderSettingsView() {
           </div>
         </div>
       </div>
+
+      <!-- System Health & Auto Backup Panel (v4.0.0) -->
+      ${healthDetail ? `
+      <div class="panel p-6 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b" style="border-color: var(--border-subtle);">
+          <div class="flex items-center gap-2">
+            <h3 class="text-base font-bold m-0">系统健康监控与每日自动备份</h3>
+            <span class="badge badge-emerald">${escapeHtml(healthDetail.auto_backup_schedule || "每日 03:00 自动备份")}</span>
+          </div>
+          ${canCfgBackup ? `<button type="button" id="btn-run-auto-backup" class="btn btn-sm btn-primary">${icon("database", 14)}<span>立即触发自动备份</span></button>` : ""}
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="kpi-card">
+            <div class="kpi-label">数据库体积</div>
+            <div class="kpi-value num">${fmtNum(healthDetail.db_size_kb, 1)} KB</div>
+            <div class="text-[11px] num mt-1" style="color: var(--ink-muted);">${escapeHtml(healthDetail.db_file)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">OA 凭证图片占用</div>
+            <div class="kpi-value num">${fmtNum(healthDetail.upload_size_mb, 2)} MB</div>
+            <div class="text-[11px] num mt-1" style="color: var(--ink-muted);">共 ${Number(healthDetail.upload_file_count || 0)} 张</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">备份快照数量</div>
+            <div class="kpi-value num">${Number(healthDetail.auto_backup_count || 0)} 自动</div>
+            <div class="text-[11px] num mt-1" style="color: var(--ink-muted);">手动/迁移备份 ${Number(healthDetail.manual_backup_count || 0)} 份</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">磁盘剩余空间</div>
+            <div class="kpi-value num" style="color: ${healthDetail.disk_used_pct > 90 ? "var(--crimson-ink)" : "var(--emerald-ink)"};">${fmtNum(healthDetail.disk_free_gb, 1)} GB</div>
+            <div class="text-[11px] num mt-1" style="color: var(--ink-muted);">已用 ${fmtNum(healthDetail.disk_used_pct, 1)}% / 总 ${fmtNum(healthDetail.disk_total_gb, 1)} GB</div>
+          </div>
+        </div>
+        <div class="text-xs num" style="color: var(--ink-secondary);">
+          最近一次自动备份：${healthDetail.last_auto_backup_at ? `${escapeHtml(healthDetail.last_auto_backup_at)}（${escapeHtml(healthDetail.last_auto_backup_file)}）` : "尚未触发自动备份，可点击右上角按钮立即生成"}
+        </div>
+      </div>
+      ` : ""}
 
       <!-- Hot Update Panel -->
       <div class="panel p-6 flex flex-col gap-4">
@@ -1821,6 +1876,19 @@ export async function renderSettingsView() {
       toast(err.message, "error", 5500);
       showUpdResult(err.message || "热更新失败", "error");
       btn.innerHTML = oldHtml;
+      btn.disabled = false;
+    }
+  });
+
+  root.querySelector("#btn-run-auto-backup")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await apiRequest("/api/system/auto-backup/run", { method: "POST" });
+      toast(`自动备份完成：${res.file_name}（${res.size_kb} KB，清理过期 ${res.pruned_count} 份）`, "ok", 5000);
+      await renderSettingsView();
+    } catch (err) {
+      toast(err.message || "触发自动备份失败", "error");
       btn.disabled = false;
     }
   });

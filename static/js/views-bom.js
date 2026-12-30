@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
-import { canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=3.2.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
+import { canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=4.0.0";
 
 /* =========================================================================
  * UNIFIED MODULE: 商品定价中心 (果切多拼 BOM + 整果 / 礼盒双口径定价)

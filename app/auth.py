@@ -99,6 +99,24 @@ PERMISSION_TREE: list[dict[str, Any]] = [
         ],
     },
     {
+        "module": "gifts",
+        "label": "定制礼盒与预订",
+        "description": "高毛利果篮/礼盒四列看板、贺卡祝福与 2 小时交付预警（成本与毛利自动受财务脱敏控制）",
+        "permissions": [
+            {"key": "gifts:view", "label": "查看礼盒看板"},
+            {"key": "gifts:edit", "label": "新增 / 编辑 / 流转状态"},
+            {"key": "gifts:delete", "label": "删除礼盒订单"},
+        ],
+    },
+    {
+        "module": "labels",
+        "label": "价签贴纸打印中心",
+        "description": "50x30mm/58mm 热敏合规贴纸与 A4 网格货架价签纯前端排版打印",
+        "permissions": [
+            {"key": "labels:view", "label": "访问打印中心"},
+        ],
+    },
+    {
         "module": "settlement",
         "label": "每日打烊对账",
         "description": "四渠道收款录入、小程序报表导入与日毛利核算",
@@ -163,7 +181,7 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "cashier",
         "role": "staff",
         "label": "店员 / 收银员",
-        "description": "默认脱敏成本毛利；使用我的工作台、OA 协同、标准果切配方、零食扫码、打烊对账与鲜度报损",
+        "description": "默认脱敏成本毛利；使用我的工作台、OA 协同、标准果切配方、零食扫码、礼盒配货、打印中心、打烊对账与鲜度报损",
         "permissions": [
             "oa:view",
             "dashboard:view",
@@ -171,6 +189,9 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "pricing:view",
             "snacks:view",
             "snacks:edit",
+            "gifts:view",
+            "gifts:edit",
+            "labels:view",
             "settlement:view",
             "settlement:edit",
             "inventory:view",
@@ -181,7 +202,7 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "buyer",
         "role": "staff",
         "label": "采购 / 库管",
-        "description": "默认脱敏成本毛利；管理行情、进货台账明细、零食入库与水果鲜度批次",
+        "description": "默认脱敏成本毛利；管理行情、进货台账明细、零食入库、礼盒查看、打印中心与水果鲜度批次",
         "permissions": [
             "oa:view",
             "dashboard:view",
@@ -194,6 +215,8 @@ ROLE_PRESETS: list[dict[str, Any]] = [
             "snacks:view",
             "snacks:edit",
             "snacks:export",
+            "gifts:view",
+            "labels:view",
             "inventory:view",
             "inventory:edit",
         ],
@@ -202,13 +225,14 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "finance",
         "role": "staff",
         "label": "财务 / 对账",
-        "description": "默认开启成本与毛利查看权限；负责进货台账、打烊对账与月度经营损益表",
+        "description": "默认开启成本与毛利查看权限；负责进货台账、礼盒核算、打烊对账与月度经营损益表",
         "permissions": [
             "view_cost_and_margin",
             "oa:view",
             "dashboard:view",
             "purchase:view",
             "purchase:export",
+            "gifts:view",
             "settlement:view",
             "settlement:edit",
             "pnl:view",
@@ -220,13 +244,15 @@ ROLE_PRESETS: list[dict[str, Any]] = [
         "key": "viewer",
         "role": "staff",
         "label": "只读访客",
-        "description": "默认脱敏成本毛利；仅查看我的工作台、行情、标准配方、零食与水果批次",
+        "description": "默认脱敏成本毛利；仅查看我的工作台、行情、标准配方、零食、礼盒、打印中心与水果批次",
         "permissions": [
             "oa:view",
             "dashboard:view",
             "market:view",
             "pricing:view",
             "snacks:view",
+            "gifts:view",
+            "labels:view",
             "inventory:view",
         ],
     },
@@ -421,6 +447,40 @@ def mask_dashboard_response(data: dict[str, Any]) -> dict[str, Any]:
         ):
             if key in ts:
                 ts[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_gift_order(order: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(order)
+    for key in ("internal_cost", "estimated_profit", "estimated_margin_pct"):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_suppliers_overview(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    for s in out.get("suppliers") or []:
+        s["total_spend_30d"] = None
+    for r in out.get("radar") or []:
+        for key in ("avg_unit_price_raw", "avg_unit_price_kg", "market_avg_kg", "diff_pct", "is_overpriced_alert"):
+            if key in r:
+                r[key] = None
+    if isinstance(out.get("summary"), dict):
+        out["summary"]["total_spend_30d"] = None
+        out["summary"]["overpriced_count"] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_stocktake_session(data: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(data)
+    out["total_variance_amount"] = None
+    for it in out.get("items") or []:
+        it["unit_cost"] = None
+        it["variance_amount"] = None
     out["financial_masked"] = True
     return out
 
@@ -1291,7 +1351,7 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
 
     if m == "OPTIONS":
         return None
-    if p == "/" or p == "/favicon.ico" or p.startswith("/static/"):
+    if p == "/" or p == "/favicon.ico" or p in ("/sw.js", "/manifest.json") or p.startswith("/static/"):
         return None
     if p == "/api/health" and m == "GET":
         return None
@@ -1418,6 +1478,53 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
     if p == "/api/snacks/export-miniprogram.xlsx" and m == "GET":
         return ("snacks:export",)
 
+    # Gift Orders & Label Print Center (v4.0.0)
+    if p == "/api/gifts/orders" and m == "GET":
+        return ("gifts:view",)
+    if p == "/api/gifts/orders" and m == "POST":
+        return ("gifts:edit",)
+    if re.match(r"^/api/gifts/orders/\d+$", p):
+        if m == "PUT":
+            return ("gifts:edit",)
+        if m == "DELETE":
+            return ("gifts:delete",)
+    if re.match(r"^/api/gifts/orders/\d+/status$", p) and m == "POST":
+        return ("gifts:edit",)
+    if p == "/api/labels/catalog" and m == "GET":
+        return ("labels:view",)
+
+    # Suppliers & Stocktake (v4.0.0)
+    if p == "/api/suppliers/overview" and m == "GET":
+        return ("purchase:view",)
+    if p == "/api/suppliers" and m == "POST":
+        return ("purchase:edit",)
+    if re.match(r"^/api/suppliers/\d+$", p):
+        if m == "PUT":
+            return ("purchase:edit",)
+        if m == "DELETE":
+            return ("purchase:delete",)
+
+    if p == "/api/stocktake/sessions" and m == "GET":
+        return ("inventory:view", "snacks:view")
+    if p == "/api/stocktake/sessions" and m == "POST":
+        return ("inventory:edit", "snacks:edit", "oa:manage")
+    if re.match(r"^/api/stocktake/sessions/\d+$", p) and m == "GET":
+        return ("inventory:view", "snacks:view")
+    if re.match(r"^/api/stocktake/sessions/\d+/items$", p) and m == "PUT":
+        return ("inventory:edit", "snacks:edit", "oa:manage")
+    if re.match(r"^/api/stocktake/sessions/\d+/confirm$", p) and m == "POST":
+        return ("oa:manage",)
+
+    # SOP Knowledge Base & Daily Brief (v4.0.0)
+    if p == "/api/oa/knowledge" and m == "GET":
+        return "AUTH_ANY"
+    if p == "/api/oa/knowledge" and m == "POST":
+        return ("oa:manage",)
+    if re.match(r"^/api/oa/knowledge/\d+$", p) and m in ("PUT", "DELETE"):
+        return ("oa:manage",)
+    if p == "/api/reports/daily-brief" and m == "GET":
+        return ("dashboard:view", "settlement:view", "oa:manage")
+
     # Settlements
     if p in ("/api/settlements/preview", "/api/settlements", "/api/settlements/product-costs") and m == "GET":
         return ("settlement:view",)
@@ -1446,7 +1553,7 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
         return ("pnl:export",)
 
     # Settings & System
-    if p in ("/api/settings", "/api/system/update/status", "/api/system/update/check") and m == "GET":
+    if p in ("/api/settings", "/api/system/update/status", "/api/system/update/check", "/api/system/health-detail") and m == "GET":
         return ("settings:view",)
     if p in ("/api/settings", "/api/system/update/config") and m == "PUT":
         return ("settings:edit",)
@@ -1458,6 +1565,7 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
         "/api/system/clear-demo",
         "/api/system/reseed-demo",
         "/api/system/update/apply",
+        "/api/system/auto-backup/run",
     ) and m == "POST":
         return ("settings:backup",)
 

@@ -46,9 +46,15 @@ def check_static_preflight_and_desensitization() -> None:
         ROOT / "static" / "js" / "views-snacks.js",
         ROOT / "static" / "js" / "views-admin.js",
         ROOT / "static" / "js" / "views-oa.js",
+        ROOT / "static" / "js" / "views-gifts.js",
+        ROOT / "static" / "js" / "views-labels.js",
+        ROOT / "static" / "js" / "views-supply.js",
         ROOT / "static" / "js" / "charts.js",
         ROOT / "static" / "js" / "icons.js",
         ROOT / "static" / "js" / "api.js",
+        ROOT / "static" / "sw.js",
+        ROOT / "static" / "offline.html",
+        ROOT / "static" / "manifest.json",
     ]
     emoji_re = re.compile(
         "[\U0001F300-\U0001F9FF\U00002600-\U000027BF\U0001FA00-\U0001FAFF]+",
@@ -63,7 +69,7 @@ def check_static_preflight_and_desensitization() -> None:
         for term in FORBIDDEN_TERMS:
             assert term not in txt, f"发现未清理的敏感词【{term}】: {path.name}"
 
-    for extra in [ROOT / "start.bat", ROOT / "README.md"]:
+    for extra in [ROOT / "start.bat", ROOT / "README.md", ROOT / "deploy" / "ALIYUN_DEPLOY.md"]:
         txt = extra.read_text(encoding="utf-8")
         for term in FORBIDDEN_TERMS:
             assert term not in txt, f"发现未清理的敏感词【{term}】: {extra.name}"

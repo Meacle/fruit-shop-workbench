@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -8,8 +9,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-DB_PATH = ROOT_DIR / "fruit_shop.db"
-BACKUP_DIR = ROOT_DIR / "backups"
+DB_PATH = Path(os.environ.get("DB_PATH") or (ROOT_DIR / "fruit_shop.db"))
+BACKUP_DIR = Path(os.environ.get("BACKUP_DIR") or (ROOT_DIR / "backups"))
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "shop_name": "TATA果物商店",
@@ -24,6 +25,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "snack_warn_yellow_days": 45,
     "snack_warn_red_days": 30,
     "miniprogram_default_image_url": "https://cypt.1903it.com/yb_wm/2624/2023/06/08/202306081433066995.png",
+    "last_auto_backup_at": "",
+    "last_auto_backup_file": "",
 }
 
 DEFAULT_FRUIT_LOSS_PRESETS: list[tuple[str, float]] = [
@@ -424,6 +427,87 @@ CREATE TABLE IF NOT EXISTS oa_restock_requests (
     purchased_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS gift_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_no TEXT NOT NULL UNIQUE,
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT NOT NULL DEFAULT '',
+    delivery_type TEXT NOT NULL DEFAULT 'PICKUP' CHECK(delivery_type IN ('PICKUP', 'DELIVERY')),
+    delivery_at TEXT NOT NULL,
+    budget_amount REAL NOT NULL DEFAULT 0.0 CHECK(budget_amount >= 0),
+    payment_status TEXT NOT NULL DEFAULT 'DEPOSIT' CHECK(payment_status IN ('UNPAID', 'DEPOSIT', 'PAID')),
+    deposit_amount REAL NOT NULL DEFAULT 0.0 CHECK(deposit_amount >= 0),
+    status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PREPARING', 'READY', 'COMPLETED')),
+    items_json TEXT NOT NULL DEFAULT '[]',
+    greeting_card TEXT NOT NULL DEFAULT '',
+    internal_note TEXT NOT NULL DEFAULT '',
+    internal_cost REAL NOT NULL DEFAULT 0.0 CHECK(internal_cost >= 0),
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS suppliers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    contact_name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    main_categories TEXT NOT NULL DEFAULT '',
+    settlement_cycle TEXT NOT NULL DEFAULT '现结',
+    quality_rating INTEGER NOT NULL DEFAULT 5 CHECK(quality_rating >= 1 AND quality_rating <= 5),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS stocktake_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_no TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN ('DRAFT', 'CONFIRMED')),
+    total_items INTEGER NOT NULL DEFAULT 0,
+    variance_items INTEGER NOT NULL DEFAULT 0,
+    total_variance_amount REAL NOT NULL DEFAULT 0.0,
+    note TEXT NOT NULL DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_name TEXT NOT NULL DEFAULT '',
+    confirmed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    confirmed_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    confirmed_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS stocktake_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES stocktake_sessions(id) ON DELETE CASCADE,
+    batch_type TEXT NOT NULL CHECK(batch_type IN ('fruit', 'snack')),
+    batch_id INTEGER NOT NULL,
+    item_name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL DEFAULT '斤',
+    expiry_date TEXT NOT NULL DEFAULT '',
+    system_qty REAL NOT NULL DEFAULT 0.0,
+    actual_qty REAL,
+    variance_qty REAL NOT NULL DEFAULT 0.0,
+    unit_cost REAL NOT NULL DEFAULT 0.0,
+    variance_amount REAL NOT NULL DEFAULT 0.0,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS oa_knowledge_docs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL DEFAULT '鲜果储存',
+    title TEXT NOT NULL,
+    content_md TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '',
+    updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_market_date ON market_prices(price_date DESC, name);
 CREATE INDEX IF NOT EXISTS idx_market_name ON market_prices(name, price_date ASC);
 CREATE INDEX IF NOT EXISTS idx_member_tx_date ON member_transactions(tx_date DESC, tx_type);
@@ -446,6 +530,8 @@ CREATE INDEX IF NOT EXISTS idx_oa_attendance_user_date ON oa_attendance(user_id,
 CREATE INDEX IF NOT EXISTS idx_oa_shifts_date ON oa_shifts(shift_date, shift_slot);
 CREATE INDEX IF NOT EXISTS idx_oa_approvals_status ON oa_approvals(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_oa_restock_status ON oa_restock_requests(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_gift_orders_status ON gift_orders(status, delivery_at ASC);
+CREATE INDEX IF NOT EXISTS idx_stocktake_items_sess ON stocktake_items(session_id, batch_type);
 """
 
 
@@ -687,9 +773,88 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
                 (s_type, s_title, s_order, ts),
             )
 
+    # 12. v4.0.0 补齐 suppliers.quality_rating 并初始化默认 SOP 知识库文档（仅当为空）
+    sup_cols = {r[1] for r in conn.execute("PRAGMA table_info(suppliers)").fetchall()}
+    if "quality_rating" not in sup_cols:
+        conn.execute("ALTER TABLE suppliers ADD COLUMN quality_rating INTEGER NOT NULL DEFAULT 5")
+    kb_cnt = conn.execute("SELECT COUNT(*) FROM oa_knowledge_docs").fetchone()[0]
+    if kb_cnt == 0:
+        default_docs = [
+            (
+                "鲜果储存",
+                "鲜果储存规范与温湿度标准",
+                """# 鲜果储存核心原则
+
+- 浆果类（草莓、蓝莓、树莓）：0 到 2 摄氏度冷藏，严禁提前水洗，底部垫吸水纸。
+- 热带果类（香蕉、芒果、木瓜、牛油果）：12 到 16 摄氏度常温避光保存，严禁进风幕柜低温冻伤。
+- 柑橘与仁果类（橙子、苹果、梨）：2 到 6 摄氏度冷藏，按先进先出顺序摆台，每日早班翻筐挑拣。
+- 瓜类切开后必须覆双层保鲜膜并张贴切配时间与赏味截止标签。
+
+## 每日巡检动作
+1. 开店核对冷柜温度表并登记异常。
+2. 将剩余 1 天内到期的批次移至特价出清或果切加工区。
+3. 发现渗水或霉点立即下架隔离，避免交叉传染。""",
+                "冷藏,温控,防损",
+            ),
+            (
+                "果切标准",
+                "果切切配卫生与出品标准",
+                """# 果切台卫生与切配流程
+
+1. 切配前必须完成手部清洁消毒、佩戴一次性手套与口罩。
+2. 生熟工具分离：果切砧板与刀具仅限鲜果使用，每 2 小时用食品级酒精擦拭一次。
+3. 去皮损耗执行门店基准：西瓜 35%、蜜瓜 30%、草莓 10%、蓝莓 5%，如新到货果品差异大，请通知店长实测更新。
+
+## 装盒与贴签要求
+- 控水装盒，重果垫底、娇嫩浆果（草莓、蓝莓）置顶。
+- 封盖后立即使用「价签贴纸打印」出具 50x30mm 合规标签，核对品名、净重、切配时间与赏味期限。
+- 成品冷藏保存不超过 24 小时，临期前 2 小时及时下架或报损。""",
+                "果切,卫生,贴标",
+            ),
+            (
+                "礼盒包装",
+                "定制礼盒与果篮包装教程",
+                """# 高颜值果篮与礼盒封装步骤
+
+- 核对礼盒看板：先确认客户姓名、交付方式（自提/闪送）、约定交付时间与贺卡祝福语。
+- 底层缓冲：铺设拉菲草与防震网套，重果（柚子、橙子、苹果）靠内侧稳固摆放。
+- 视觉焦距：高颜值主果（车厘子、阳光玫瑰、草莓）置于正中偏上位置，留出饱满层次感。
+- 冷链配件：同城闪送订单一律随箱放置 1 到 2 枚冰袋，并在箱外张贴轻拿轻放提示。
+
+## 交付前复核
+1. 核对贺卡文字无错别字并放入显著位置。
+2. 提前 30 分钟在看板将订单状态流转为「待自提/配送」。
+3. 交付后及时更新为「已完成」，方便核算当日订单进度。""",
+                "礼盒,果篮,贺卡",
+            ),
+            (
+                "收银话术",
+                "收银核对与客诉应对标准话术",
+                """# 收银与核对规范
+
+- 四渠道核对：主动引导顾客确认支付宝、微信、现金或小程序订单状态，避免漏单错单。
+- 鲜果称重前去皮清零，装袋后礼貌提醒顾客核对份数与小票。
+
+## 常见客诉快速处理话术
+1. 顾客反馈果品有坏果：先诚恳致歉，不争辩原因，确认照片或实物后优先给予换货或按比例补差。
+2. 顾客反馈口感偏酸：耐心说明自然农产批差异并推荐今日甜度更高的替代款，赠送试吃或做好下次备注。
+3. 闪送延误或包装受损：第一时间安抚顾客并联系骑手核实，保留凭证并在协同 OA 提交售后报损记录。""",
+                "收银,售后,客诉",
+            ),
+        ]
+        for cat, title, md, tags in default_docs:
+            conn.execute(
+                """
+                INSERT INTO oa_knowledge_docs (category, title, content_md, tags, updated_by, updated_by_name, created_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, '系统预置', ?, ?)
+                """,
+                (cat, title, md, tags, ts, ts),
+            )
+
 
 def init_schema(db_path: Path | None = None) -> None:
     target_db = db_path if db_path is not None else DB_PATH
+    target_db.parent.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     with get_db(target_db) as conn:
         conn.executescript(SCHEMA_SQL)

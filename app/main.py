@@ -82,6 +82,33 @@ from app.oa import (
     save_shift_assignment,
     sync_payroll_to_pnl,
     toggle_sop_item,
+    UPLOAD_DIR,
+)
+from app.v4_engine import (
+    AutoBackupScheduler,
+    confirm_stocktake_session,
+    count_urgent_gift_orders,
+    create_gift_order,
+    create_knowledge_doc,
+    create_stocktake_session,
+    create_supplier,
+    delete_gift_order,
+    delete_knowledge_doc,
+    delete_supplier,
+    generate_daily_brief,
+    get_label_catalog,
+    get_stocktake_session,
+    get_suppliers_overview,
+    get_system_health_detail,
+    list_gift_orders,
+    list_knowledge_docs,
+    list_stocktake_sessions,
+    run_auto_backup,
+    transition_gift_status,
+    update_gift_order,
+    update_knowledge_doc,
+    update_stocktake_items,
+    update_supplier,
 )
 
 from app.database import (
@@ -147,18 +174,25 @@ from app.updater import (
 )
 
 STATIC_DIR = ROOT_DIR / "static"
+_auto_backup_scheduler = AutoBackupScheduler()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_schema()
     seed_if_empty()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     with get_db() as conn:
         clear_non_trusted_sessions(conn)
+    if os.environ.get("DISABLE_AUTO_BACKUP_SCHEDULER", "") != "1":
+        _auto_backup_scheduler.start()
     open_url = os.environ.get("OPEN_BROWSER", "").strip()
     if open_url:
         threading.Timer(0.8, lambda: webbrowser.open(open_url)).start()
-    yield
+    try:
+        yield
+    finally:
+        _auto_backup_scheduler.stop()
 
 
 app = FastAPI(
@@ -169,7 +203,7 @@ app = FastAPI(
 
 
 def _apply_cache_headers(path: str, response: Response) -> Response:
-    if path == "/" or path.startswith("/static/js/") or path.startswith("/static/css/"):
+    if path in ("/", "/sw.js", "/manifest.json") or path.startswith("/static/js/") or path.startswith("/static/css/"):
         response.headers["Cache-Control"] = "no-cache"
     elif path.startswith("/api/auth/") or path.startswith("/api/admin/"):
         response.headers["Cache-Control"] = "no-store"
@@ -229,6 +263,8 @@ async def enforce_auth_and_cache_headers(request: Request, call_next):
     return _apply_cache_headers(path, response)
 
 
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static/uploads/oa", StaticFiles(directory=str(UPLOAD_DIR)), name="oa_uploads")
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
@@ -407,6 +443,24 @@ class UpdateApplyReq(BaseModel):
 @app.get("/", include_in_schema=False)
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
+
+
+@app.get("/sw.js", include_in_schema=False)
+def serve_sw() -> FileResponse:
+    return FileResponse(
+        str(STATIC_DIR / "sw.js"),
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/manifest.json", include_in_schema=False)
+def serve_manifest() -> FileResponse:
+    return FileResponse(
+        str(STATIC_DIR / "manifest.json"),
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/health")
@@ -2085,6 +2139,10 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
 
         oa_badges = get_oa_badge_counts(conn, user)
 
+        gifts_urgent_count = 0
+        if is_admin or "gifts:view" in perms:
+            gifts_urgent_count = count_urgent_gift_orders(conn)
+
     db_size_kb = round(DB_PATH.stat().st_size / 1024.0, 1) if DB_PATH.exists() else 0.0
     return {
         "shop_name": settings.get("shop_name", "TATA果物商店"),
@@ -2097,6 +2155,7 @@ def api_auth_bootstrap(request: Request) -> dict[str, Any]:
             "settle_pending": settle_pending,
             "fruit_expiring": fruit_expiring,
             "snack_urgent": snack_urgent,
+            "gifts_urgent_count": gifts_urgent_count,
             **oa_badges,
         },
     }
@@ -2673,3 +2732,217 @@ def api_oa_restock_purchase(request_id: int, request: Request) -> dict[str, Any]
             return {"ok": True, "item": item}
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# -------------------- v4.0.0 Gift Orders & Label Print Center --------------------
+
+
+class GiftOrderStatusReq(BaseModel):
+    status: str
+
+
+@app.get("/api/gifts/orders")
+def api_gifts_list(request: Request, status: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_gift_orders(conn, _req_user(request), status=status)
+
+
+@app.post("/api/gifts/orders", status_code=201)
+def api_gifts_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            order = create_gift_order(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "order": order}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/gifts/orders/{order_id}")
+def api_gifts_update(order_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            order = update_gift_order(conn, _req_user(request), order_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "order": order}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/gifts/orders/{order_id}/status")
+def api_gifts_status(order_id: int, req: GiftOrderStatusReq, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            order = transition_gift_status(conn, _req_user(request), order_id, req.status, client_ip=_client_ip(request))
+            return {"ok": True, "order": order}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/gifts/orders/{order_id}")
+def api_gifts_delete(order_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_gift_order(conn, _req_user(request), order_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/labels/catalog")
+def api_labels_catalog() -> dict[str, Any]:
+    with get_db() as conn:
+        return get_label_catalog(conn)
+
+
+# -------------------- v4.0.0 Suppliers Radar & Periodic Stocktake --------------------
+
+
+@app.get("/api/suppliers/overview")
+def api_suppliers_overview(request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        return get_suppliers_overview(conn, _req_user(request))
+
+
+@app.post("/api/suppliers", status_code=201)
+def api_suppliers_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            sup = create_supplier(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "supplier": sup}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/suppliers/{supplier_id}")
+def api_suppliers_update(supplier_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            sup = update_supplier(conn, _req_user(request), supplier_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "supplier": sup}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/suppliers/{supplier_id}")
+def api_suppliers_delete(supplier_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_supplier(conn, _req_user(request), supplier_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/stocktake/sessions")
+def api_stocktake_list(request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        return list_stocktake_sessions(conn, _req_user(request))
+
+
+@app.post("/api/stocktake/sessions", status_code=201)
+def api_stocktake_create(request: Request, payload: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            sess = create_stocktake_session(
+                conn,
+                _req_user(request),
+                title=str(payload.get("title") or ""),
+                note=str(payload.get("note") or ""),
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "session": sess}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/stocktake/sessions/{session_id}")
+def api_stocktake_detail(session_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return get_stocktake_session(conn, _req_user(request), session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.put("/api/stocktake/sessions/{session_id}/items")
+def api_stocktake_save_items(session_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            sess = update_stocktake_items(
+                conn,
+                _req_user(request),
+                session_id,
+                items=payload.get("items") or [],
+                client_ip=_client_ip(request),
+            )
+            return {"ok": True, "session": sess}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/stocktake/sessions/{session_id}/confirm")
+def api_stocktake_confirm(session_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            sess = confirm_stocktake_session(conn, _req_user(request), session_id, client_ip=_client_ip(request))
+            return {"ok": True, "session": sess}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# -------------------- v4.0.0 SOP Knowledge Base & Daily Brief --------------------
+
+
+@app.get("/api/oa/knowledge")
+def api_oa_knowledge_list(category: str = "", search: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return list_knowledge_docs(conn, category=category, search=search)
+
+
+@app.post("/api/oa/knowledge", status_code=201)
+def api_oa_knowledge_create(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            doc = create_knowledge_doc(conn, _req_user(request), payload, client_ip=_client_ip(request))
+            return {"ok": True, "doc": doc}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.put("/api/oa/knowledge/{doc_id}")
+def api_oa_knowledge_update(doc_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            doc = update_knowledge_doc(conn, _req_user(request), doc_id, payload, client_ip=_client_ip(request))
+            return {"ok": True, "doc": doc}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/oa/knowledge/{doc_id}")
+def api_oa_knowledge_delete(doc_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            return delete_knowledge_doc(conn, _req_user(request), doc_id, client_ip=_client_ip(request))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/reports/daily-brief")
+def api_daily_brief(request: Request, report_date: str = "") -> dict[str, Any]:
+    with get_db() as conn:
+        return generate_daily_brief(conn, _req_user(request), report_date=report_date)
+
+
+# -------------------- v4.0.0 System Health & Auto-Backup --------------------
+
+
+@app.get("/api/system/health-detail")
+def api_system_health_detail() -> dict[str, Any]:
+    return get_system_health_detail()
+
+
+@app.post("/api/system/auto-backup/run")
+def api_system_auto_backup_run(request: Request) -> dict[str, Any]:
+    return run_auto_backup(
+        retention_days=30,
+        actor_user=_req_user(request),
+        client_ip=_client_ip(request),
+    )

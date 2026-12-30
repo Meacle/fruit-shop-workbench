@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
-import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
+import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
 
 const OA_TABS = [
   ["attendance", "1. 打卡与工时薪资"],
@@ -9,6 +9,7 @@ const OA_TABS = [
   ["approvals", "4. 报销与报损审批"],
   ["announcements", "5. 门店公告与回执"],
   ["restock", "6. 缺货与耗材提报"],
+  ["knowledge", "7. SOP 知识库"],
 ];
 
 let oaMonth = currentMonthIso();
@@ -179,6 +180,7 @@ export async function renderOaView() {
   else if (activeTab === "approvals") await renderApprovalsTab(slot);
   else if (activeTab === "announcements") await renderAnnouncementsTab(slot);
   else if (activeTab === "restock") await renderRestockTab(slot);
+  else if (activeTab === "knowledge") await renderKnowledgeTab(slot);
   else await renderAttendanceTab(slot);
 }
 
@@ -1030,5 +1032,357 @@ async function renderRestockTab(slot) {
         toast(err.message, "error");
       }
     });
+  });
+}
+
+/* -------------------- Tab 7: SOP Knowledge Base -------------------- */
+let kbCategory = "ALL";
+let kbSearch = "";
+let kbActiveDocId = null;
+
+function renderSafeMarkdown(mdText) {
+  const lines = String(mdText || "").split(/\r?\n/);
+  const out = [];
+  let inUl = false;
+  let inOl = false;
+  const closeLists = () => {
+    if (inUl) { out.push("</ul>"); inUl = false; }
+    if (inOl) { out.push("</ol>"); inOl = false; }
+  };
+  const inlineFmt = (raw) =>
+    escapeHtml(raw).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      closeLists();
+      continue;
+    }
+    if (line.startsWith("## ")) {
+      closeLists();
+      out.push(`<h4 class="text-sm font-bold mt-4 mb-1.5" style="color: var(--brand-orange-hover);">${inlineFmt(line.slice(3))}</h4>`);
+    } else if (line.startsWith("# ")) {
+      closeLists();
+      out.push(`<h3 class="text-base font-extrabold mt-2 mb-2">${inlineFmt(line.slice(2))}</h3>`);
+    } else if (line.startsWith("- ")) {
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (!inUl) { out.push('<ul class="list-disc pl-5 text-xs flex flex-col gap-1 leading-relaxed">'); inUl = true; }
+      out.push(`<li>${inlineFmt(line.slice(2))}</li>`);
+    } else if (/^\d+\.\s+/.test(line)) {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (!inOl) { out.push('<ol class="list-decimal pl-5 text-xs flex flex-col gap-1 leading-relaxed">'); inOl = true; }
+      out.push(`<li>${inlineFmt(line.replace(/^\d+\.\s+/, ""))}</li>`);
+    } else {
+      closeLists();
+      out.push(`<p class="text-xs leading-relaxed my-1.5">${inlineFmt(line)}</p>`);
+    }
+  }
+  closeLists();
+  return out.join("\n");
+}
+
+function openKnowledgeEditorModal(doc = null, onSaved = null) {
+  const isEdit = Boolean(doc);
+  openModal(
+    isEdit ? `编辑 SOP 文档：${doc.title}` : "新增 SOP 知识文档",
+    `
+    <form id="kb-form" class="flex flex-col gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div class="field-group">
+          <label class="field-label">分类</label>
+          <select id="kb-cat" class="field-input">
+            ${["鲜果储存", "果切标准", "礼盒包装", "收银话术", "通用规范"].map((c) => `<option value="${c}" ${doc?.category === c ? "selected" : ""}>${c}</option>`).join("")}
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label">标签（逗号分隔）</label>
+          <input id="kb-tags" type="text" class="field-input" value="${escapeHtml(doc?.tags || "")}" placeholder="如：冷藏,防损" />
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label">文档标题 *</label>
+        <input id="kb-title" type="text" required class="field-input" value="${escapeHtml(doc?.title || "")}" placeholder="如：草莓到店验收与分拣指引" />
+      </div>
+      <div class="field-group">
+        <label class="field-label">Markdown 正文 *</label>
+        <textarea id="kb-content" rows="9" required class="field-input text-xs font-mono" placeholder="# 标题&#10;- 要点一&#10;- 要点二"></textarea>
+      </div>
+      <div class="flex justify-end gap-2 pt-2">
+        <button type="button" class="btn btn-outline" id="kb-cancel">取消</button>
+        <button type="submit" class="btn btn-primary">${isEdit ? "保存更新" : "发布文档"}</button>
+      </div>
+    </form>
+    `,
+    "640px"
+  );
+  const contentEl = document.getElementById("kb-content");
+  if (contentEl) contentEl.value = doc?.content_md || "";
+  document.getElementById("kb-cancel")?.addEventListener("click", closeModal);
+  document.getElementById("kb-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      category: document.getElementById("kb-cat").value,
+      tags: document.getElementById("kb-tags").value.trim(),
+      title: document.getElementById("kb-title").value.trim(),
+      content_md: document.getElementById("kb-content").value.trim(),
+    };
+    try {
+      if (isEdit) {
+        await apiRequest(`/api/oa/knowledge/${doc.id}`, { method: "PUT", body: payload });
+        toast("SOP 文档已更新", "ok");
+      } else {
+        const res = await apiRequest("/api/oa/knowledge", { method: "POST", body: payload });
+        kbActiveDocId = res.doc?.id || null;
+        toast("SOP 文档已发布", "ok");
+      }
+      closeModal();
+      await onSaved?.();
+    } catch (err) {
+      toast(err.message || "保存失败", "error");
+    }
+  });
+}
+
+async function renderKnowledgeTab(slot) {
+  const isMgr = canManageOa();
+  const q = new URLSearchParams();
+  if (kbCategory && kbCategory !== "ALL") q.set("category", kbCategory);
+  if (kbSearch) q.set("search", kbSearch);
+  const data = await apiRequest(`/api/oa/knowledge?${q.toString()}`);
+  const docs = data.docs || [];
+  const cats = data.categories || [];
+  if (!kbActiveDocId && docs.length) kbActiveDocId = docs[0].id;
+  else if (kbActiveDocId && !docs.some((d) => d.id === kbActiveDocId)) {
+    kbActiveDocId = docs.length ? docs[0].id : null;
+  }
+  const activeDoc = docs.find((d) => d.id === kbActiveDocId) || null;
+
+  slot.innerHTML = `
+    <div class="flex flex-col gap-4">
+      <div class="panel p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap gap-1.5" id="kb-cat-pills">
+          <button type="button" class="btn btn-sm ${kbCategory === "ALL" ? "btn-primary" : "btn-outline"}" data-kb-cat="ALL">全部 (${cats.reduce((a, c) => a + c.count, 0)})</button>
+          ${cats.map((c) => `
+            <button type="button" class="btn btn-sm ${kbCategory === c.category ? "btn-primary" : "btn-outline"}" data-kb-cat="${escapeHtml(c.category)}">${escapeHtml(c.category)} (${c.count})</button>
+          `).join("")}
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input id="kb-search-inp" type="search" class="field-input text-xs" style="width: 190px; padding: 6px 10px;" placeholder="搜索标题、正文或标签" value="${escapeHtml(kbSearch)}" />
+          ${isMgr ? `<button type="button" id="kb-new-btn" class="btn btn-sm btn-primary">${icon("plus", 14)}<span>新增 SOP</span></button>` : ""}
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <aside class="panel p-3 lg:col-span-4 flex flex-col gap-2">
+          ${docs.length ? docs.map((d) => `
+            <button type="button" class="text-left p-3 rounded-xl border kb-doc-pick" data-did="${d.id}"
+              style="border-color: ${d.id === kbActiveDocId ? "var(--brand-orange-border)" : "var(--border-subtle)"}; background: ${d.id === kbActiveDocId ? "var(--brand-orange-soft)" : "var(--bg-subtle)"}; cursor: pointer;">
+              <div class="flex items-center justify-between gap-2">
+                <span class="badge badge-neutral">${escapeHtml(d.category)}</span>
+                <span class="text-[11px] num" style="color: var(--ink-muted);">${escapeHtml(String(d.updated_at || "").slice(0, 10))}</span>
+              </div>
+              <div class="text-sm font-bold mt-1.5">${escapeHtml(d.title)}</div>
+              ${d.tags ? `<div class="text-[11px] mt-1" style="color: var(--ink-muted);">标签：${escapeHtml(d.tags)}</div>` : ""}
+            </button>
+          `).join("") : '<div class="text-xs py-6 text-center" style="color: var(--ink-muted);">未匹配到相关 SOP 文档</div>'}
+        </aside>
+
+        <article class="panel p-5 lg:col-span-8">
+          ${activeDoc ? `
+            <div class="flex flex-wrap items-start justify-between gap-3 pb-3 mb-3 border-b" style="border-color: var(--border-subtle);">
+              <div>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="badge badge-brand">${escapeHtml(activeDoc.category)}</span>
+                  <h3 class="text-lg font-extrabold m-0">${escapeHtml(activeDoc.title)}</h3>
+                </div>
+                <div class="text-[11px] num mt-1" style="color: var(--ink-muted);">
+                  最近更新：${escapeHtml(activeDoc.updated_by_name || "店长")} / ${escapeHtml(activeDoc.updated_at)}
+                </div>
+              </div>
+              ${isMgr ? `
+                <div class="flex gap-1.5">
+                  <button type="button" id="kb-edit-btn" class="btn btn-sm btn-outline">编辑</button>
+                  <button type="button" id="kb-del-btn" class="btn btn-sm btn-danger">删除</button>
+                </div>
+              ` : ""}
+            </div>
+            <div class="kb-md-body">${renderSafeMarkdown(activeDoc.content_md)}</div>
+          ` : '<div class="text-xs py-10 text-center" style="color: var(--ink-muted);">请选择左侧文档查看门店操作规范</div>'}
+        </article>
+      </div>
+    </div>
+  `;
+
+  slot.querySelectorAll("[data-kb-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      kbCategory = btn.dataset.kbCat;
+      renderKnowledgeTab(slot);
+    });
+  });
+  slot.querySelector("#kb-search-inp")?.addEventListener("input", (e) => {
+    kbSearch = e.target.value.trim();
+    renderKnowledgeTab(slot);
+  });
+  slot.querySelectorAll(".kb-doc-pick").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      kbActiveDocId = Number(btn.dataset.did);
+      renderKnowledgeTab(slot);
+    });
+  });
+  slot.querySelector("#kb-new-btn")?.addEventListener("click", () => openKnowledgeEditorModal(null, () => renderKnowledgeTab(slot)));
+  slot.querySelector("#kb-edit-btn")?.addEventListener("click", () => {
+    if (activeDoc) openKnowledgeEditorModal(activeDoc, () => renderKnowledgeTab(slot));
+  });
+  slot.querySelector("#kb-del-btn")?.addEventListener("click", async () => {
+    if (!activeDoc || !window.confirm(`确认删除 SOP 文档「${activeDoc.title}」吗？`)) return;
+    try {
+      await apiRequest(`/api/oa/knowledge/${activeDoc.id}`, { method: "DELETE" });
+      kbActiveDocId = null;
+      toast("已删除 SOP 文档", "ok");
+      await renderKnowledgeTab(slot);
+    } catch (err) {
+      toast(err.message || "删除失败", "error");
+    }
+  });
+}
+
+/* -------------------- Daily WeChat Brief & Canvas Poster -------------------- */
+function drawDailyPosterCanvas(canvas, poster) {
+  if (!canvas || !poster) return;
+  const w = 720;
+  const h = 920;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+
+  const bg = ctx.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, "#fff6ea");
+  bg.addColorStop(1, "#fde8d2");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  // Header Banner
+  const head = ctx.createLinearGradient(0, 0, w, 180);
+  head.addColorStop(0, "#f2842f");
+  head.addColorStop(1, "#d45512");
+  ctx.fillStyle = head;
+  ctx.fillRect(0, 0, w, 180);
+
+  ctx.fillStyle = "#fff8ee";
+  ctx.font = "bold 38px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+  ctx.fillText(poster.shop_name || "TATA果物商店", 48, 86);
+  ctx.font = "600 22px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+  ctx.fillStyle = "rgba(255,248,238,0.92)";
+  ctx.fillText(`每日经营简报  /  ${poster.report_date || ""}`, 48, 134);
+
+  // Main Card
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(36, 210, w - 72, 620);
+  ctx.strokeStyle = "#f0d7ba";
+  ctx.lineWidth = 2;
+  ctx.strokeRect(36, 210, w - 72, 620);
+
+  const drawRow = (label, value, y, color = "#231810") => {
+    ctx.fillStyle = "#6e5a49";
+    ctx.font = "600 22px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+    ctx.fillText(label, 72, y);
+    ctx.fillStyle = color;
+    ctx.font = "bold 28px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+    const tw = ctx.measureText(value).width;
+    ctx.fillText(value, w - 72 - tw, y);
+    ctx.strokeStyle = "#f2e5d7";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(72, y + 20);
+    ctx.lineTo(w - 72, y + 20);
+    ctx.stroke();
+  };
+
+  if (poster.financial_masked) {
+    drawRow("当日营业财务", "财务已脱敏", 285, "#8b6d55");
+    drawRow("当日报损记录", `${poster.shrink_count || 0} 笔 (金额脱敏)`, 365, "#b8321b");
+  } else if (poster.has_settlement) {
+    drawRow("当日营业总营收", `¥${Number(poster.revenue || 0).toFixed(2)}`, 285, "#15803d");
+    drawRow("当日货品成本", `¥${Number(poster.goods_cost || 0).toFixed(2)}`, 365, "#231810");
+    drawRow("当日毛利额", `¥${Number(poster.gross_profit || 0).toFixed(2)} (${Number(poster.gross_margin_pct || 0).toFixed(1)}%)`, 445, "#d45512");
+    drawRow("当日报损损失", `${poster.shrink_count || 0} 笔 / ¥${Number(poster.shrink_amount || 0).toFixed(2)}`, 525, "#b8321b");
+  } else {
+    drawRow("当日打烊对账", "尚未录入对账单", 285, "#b45309");
+    drawRow("当日报损损失", `${poster.shrink_count || 0} 笔 / ¥${Number(poster.shrink_amount || 0).toFixed(2)}`, 365, "#b8321b");
+  }
+
+  const baseY = poster.financial_masked || !poster.has_settlement ? 455 : 605;
+  drawRow("礼盒待交付 / 急单", `${poster.gift_pending || 0} 单 (急单 ${poster.gift_urgent || 0})`, baseY, "#231810");
+  drawRow("鲜果临期 (1天内)", `${poster.fruit_expiring || 0} 批`, baseY + 75, "#b45309");
+  drawRow("零食预警 (红/黄标)", `${poster.snack_red || 0} 红 / ${poster.snack_yellow || 0} 黄`, baseY + 150, "#b8321b");
+  if (!poster.financial_masked && poster.has_settlement) {
+    ctx.fillStyle = "#5a4636";
+    ctx.font = "600 20px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+    ctx.fillText(`待采购缺货: ${poster.restock_pending || 0} 项   |   开闭店 SOP 完成: ${poster.sop_done || 0}/${poster.sop_total || 0}`, 72, 804);
+  } else {
+    drawRow("缺货待办 / SOP 完成", `${poster.restock_pending || 0} 项 / ${poster.sop_done || 0}/${poster.sop_total || 0}`, baseY + 225, "#231810");
+  }
+
+  ctx.fillStyle = "#8a6d52";
+  ctx.font = "500 18px -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif";
+  ctx.fillText("由 TATA果物商店 本地经营工作台自动生成", 180, 875);
+}
+
+export async function openDailyBriefModal(targetDate = "") {
+  const qDate = targetDate || todayIso();
+  openModal(
+    `每日经营日报 (${qDate})`,
+    `<div class="skeleton h-48"></div>`,
+    "760px"
+  );
+  let brief;
+  try {
+    brief = await apiRequest(`/api/reports/daily-brief?report_date=${encodeURIComponent(qDate)}`);
+  } catch (err) {
+    const slot = document.getElementById("modal-body-slot");
+    if (slot) slot.innerHTML = `<div class="text-sm" style="color: var(--crimson-ink);">生成日报失败：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+
+  const slot = document.getElementById("modal-body-slot");
+  if (!slot) return;
+  slot.innerHTML = `
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="flex flex-col gap-2.5">
+        <div class="text-xs font-bold" style="color: var(--ink-secondary);">微信群纯文本简报（已自动排版）</div>
+        <textarea id="brief-text-area" rows="13" readonly class="field-input text-xs leading-relaxed"></textarea>
+        <button type="button" id="brief-copy-btn" class="btn btn-primary justify-center">${icon("copy", 15)}<span>一键复制微信文本</span></button>
+      </div>
+      <div class="flex flex-col gap-2.5 items-center">
+        <div class="text-xs font-bold self-start" style="color: var(--ink-secondary);">经营日报海报预览 (PNG)</div>
+        <canvas id="brief-poster-canvas" class="rounded-xl border w-full" style="border-color: var(--border-subtle); max-width: 300px; height: auto;"></canvas>
+        <button type="button" id="brief-dl-btn" class="btn btn-outline w-full justify-center">${icon("download", 15)}<span>下载 PNG 经营海报</span></button>
+      </div>
+    </div>
+  `;
+  const ta = document.getElementById("brief-text-area");
+  if (ta) ta.value = brief.text_report || "";
+  const canvas = document.getElementById("brief-poster-canvas");
+  drawDailyPosterCanvas(canvas, brief.poster_data);
+
+  document.getElementById("brief-copy-btn")?.addEventListener("click", async () => {
+    const txt = brief.text_report || "";
+    try {
+      await navigator.clipboard.writeText(txt);
+      toast("已复制微信日报文本，可直接粘贴发送", "ok");
+    } catch (_) {
+      ta?.select();
+      document.execCommand("copy");
+      toast("已复制日报文本", "ok");
+    }
+  });
+
+  document.getElementById("brief-dl-btn")?.addEventListener("click", () => {
+    if (!canvas) return;
+    const link = document.createElement("a");
+    link.download = `TATA经营日报_${brief.report_date}.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    toast("已开始下载 PNG 日报海报", "ok");
   });
 }

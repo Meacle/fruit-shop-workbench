@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
+import { apiRequest, escapeHtml } from "/static/js/api.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
 
 export function todayIso() {
   const d = new Date();
@@ -21,6 +21,8 @@ export const VIEW_PERMS = {
   pricing: ["pricing:view"],
   fruitcut: ["pricing:view"],
   snacks: ["snacks:view"],
+  gifts: ["gifts:view"],
+  labels: ["labels:view"],
   settlement: ["settlement:view"],
   operations: ["inventory:view", "pnl:view"],
   settings: ["settings:view"],
@@ -34,6 +36,8 @@ export const VIEW_ORDER = [
   "purchase",
   "pricing",
   "snacks",
+  "gifts",
+  "labels",
   "settlement",
   "operations",
   "settings",
@@ -48,8 +52,9 @@ export const state = {
   currentView: "dashboard",
   pricingTab: "fruitcut", // fruitcut | retail
   pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
-  opsTab: "inventory", // inventory | pnl
-  oaTab: "attendance", // attendance | shifts | sop | approvals | announcements | restock
+  purchaseTab: "ledger", // ledger | suppliers
+  opsTab: "inventory", // inventory | pnl | stocktake
+  oaTab: "attendance", // attendance | shifts | sop | approvals | announcements | restock | knowledge
   theme: localStorage.getItem("tata_workbench_theme") || "light",
   dashboardCache: null,
   marketSelectedFruit: "车厘子",
@@ -177,11 +182,31 @@ export function getFirstAllowedView() {
   return null;
 }
 
+export function openMobileDrawer() {
+  document.getElementById("app-sidebar")?.classList.add("drawer-open");
+  document.getElementById("mobile-drawer-backdrop")?.classList.remove("hidden");
+}
+
+export function closeMobileDrawer() {
+  document.getElementById("app-sidebar")?.classList.remove("drawer-open");
+  document.getElementById("mobile-drawer-backdrop")?.classList.add("hidden");
+}
+
+export function syncMobileBottomNav(activeView) {
+  document.querySelectorAll("#mobile-bottom-nav .mnav-item").forEach((btn) => {
+    const v = btn.dataset.mobileView;
+    if (!v) return;
+    btn.classList.toggle("active", v === activeView);
+    btn.classList.toggle("hidden", !canAccessView(v));
+  });
+}
+
 export function applyNavPermissions() {
   document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
     const allowed = canAccessView(btn.dataset.view);
     btn.classList.toggle("hidden", !allowed);
   });
+  syncMobileBottomNav(state.currentView);
 
   const adminBtn = document.getElementById("nav-item-admin");
   if (adminBtn) {
@@ -276,6 +301,10 @@ export function applyTheme(theme) {
     authThemeIcon.innerHTML = state.theme === "dark" ? icon("sun", 14) : icon("moon", 14);
     authThemeLabel.textContent = state.theme === "dark" ? "日间模式" : "夜间模式";
   }
+  const mobileThemeIcon = document.getElementById("mobile-theme-icon");
+  if (mobileThemeIcon) {
+    mobileThemeIcon.innerHTML = state.theme === "dark" ? icon("sun", 18) : icon("moon", 18);
+  }
 }
 
 export async function refreshGlobalMeta() {
@@ -284,9 +313,11 @@ export async function refreshGlobalMeta() {
     const boot = await apiRequest("/api/auth/bootstrap");
     const shopEl = document.getElementById("sidebar-shop-name");
     const authShopEl = document.getElementById("auth-shop-name");
+    const mobileShopEl = document.getElementById("mobile-shop-name");
     if (boot.shop_name) {
       if (shopEl) shopEl.textContent = boot.shop_name;
       if (authShopEl) authShopEl.textContent = boot.shop_name;
+      if (mobileShopEl) mobileShopEl.textContent = boot.shop_name;
       document.title = `${boot.shop_name} · 本地经营工作台`;
     }
     const dbMetaEl = document.getElementById("sidebar-db-meta");
@@ -295,14 +326,17 @@ export async function refreshGlobalMeta() {
     }
 
     const demoPill = document.getElementById("demo-pill");
+    const mobileDemoPill = document.getElementById("mobile-demo-pill");
     const demoBanner = document.getElementById("demo-top-banner");
     const bannerBtn = document.getElementById("banner-clear-demo-btn");
     if (boot.is_demo_data) {
       demoPill?.classList.remove("hidden");
+      mobileDemoPill?.classList.remove("hidden");
       demoBanner?.classList.remove("hidden");
       bannerBtn?.classList.toggle("hidden", !hasPerm("settings:view"));
     } else {
       demoPill?.classList.add("hidden");
+      mobileDemoPill?.classList.add("hidden");
       demoBanner?.classList.add("hidden");
     }
 
@@ -342,6 +376,17 @@ export async function refreshGlobalMeta() {
         oaBadge.classList.remove("hidden");
       } else {
         oaBadge.classList.add("hidden");
+      }
+    }
+
+    const giftsBadge = document.getElementById("nav-badge-gifts");
+    const giftsUrgent = Number(badges.gifts_urgent_count || 0);
+    if (giftsBadge) {
+      if (hasPerm("gifts:view") && giftsUrgent > 0) {
+        giftsBadge.textContent = `${giftsUrgent} 急`;
+        giftsBadge.classList.remove("hidden");
+      } else {
+        giftsBadge.classList.add("hidden");
       }
     }
     return boot;
@@ -389,6 +434,9 @@ export async function navigateTo(view, options = {}) {
   if (options.pricingTab) {
     state.pricingTab = options.pricingTab;
   }
+  if (options.purchaseTab) {
+    state.purchaseTab = options.purchaseTab;
+  }
   if (options.opsTab && options.opsTab !== "pricing") {
     state.opsTab = options.opsTab;
   } else if (options.opsTab === "pricing") {
@@ -415,9 +463,11 @@ export async function navigateTo(view, options = {}) {
   }
 
   state.currentView = targetView;
+  closeMobileDrawer();
   document.querySelectorAll("#main-nav .nav-item").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.view === targetView);
   });
+  syncMobileBottomNav(targetView);
 
   const renderer = state.renderers[targetView];
   if (!renderer) {

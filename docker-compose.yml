@@ -1,0 +1,15 @@
+services:
+  tata-workbench:
+    build: .
+    container_name: tata-fruit-workbench
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8088:8088"
+    environment:
+      TZ: "Asia/Shanghai"
+      DB_PATH: "/app/data/fruit_shop.db"
+      BACKUP_DIR: "/app/backups"
+      OA_UPLOAD_DIR: "/app/data/uploads/oa"
+    volumes:
+      - ./data:/app/data
+      - ./backups:/app/backups

@@ -14,7 +14,7 @@ from typing import Any
 from app.auth import can_manage_oa, write_business_audit
 from app.database import ROOT_DIR, get_settings, now_str
 
-UPLOAD_DIR = ROOT_DIR / "static" / "uploads" / "oa"
+UPLOAD_DIR = Path(os.environ.get("OA_UPLOAD_DIR") or (ROOT_DIR / "static" / "uploads" / "oa"))
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 
 SHIFT_SLOTS = ("morning", "middle", "evening")

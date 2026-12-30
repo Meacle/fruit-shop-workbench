@@ -2,12 +2,19 @@
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#e86a1e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="TATA果物商店" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/static/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/static/icons/icon-192.png" />
   <title>TATA果物商店 · 本地经营工作台</title>
   <script src="/static/vendor/tailwind.js"></script>
   <script src="/static/vendor/chart.umd.min.js"></script>
-  <script src="/static/vendor/html5-qrcode.min.js?v=3.2.0"></script>
-  <link rel="stylesheet" href="/static/css/workbench.css?v=3.2.0" />
+  <script src="/static/vendor/html5-qrcode.min.js?v=4.0.0"></script>
+  <link rel="stylesheet" href="/static/css/workbench.css?v=4.0.0" />
 </head>
 <body>
   <!-- Startup Auth Gate (Visible before login) -->
@@ -66,7 +73,7 @@
 
         <div class="mt-4 pt-3 border-t text-xs flex items-center justify-between gap-2" style="border-color: var(--border-subtle); color: var(--ink-muted);">
           <span>管理员始终严格会话，普通员工按设备授权免重登</span>
-          <span class="num shrink-0" id="auth-version-tag">v3.2.0</span>
+          <span class="num shrink-0" id="auth-version-tag">v4.0.0</span>
         </div>
       </div>
 
@@ -107,9 +114,33 @@
 
   <!-- Main Workbench Shell (Hidden until authenticated & password changed) -->
   <div class="app-shell hidden" id="app-shell">
-    <!-- Left Fixed Navigation Rail (Desktop-First 260px) -->
-    <aside class="sidebar">
+    <!-- Mobile Top Header (< 768px) -->
+    <header id="mobile-topbar" class="mobile-topbar no-print" aria-label="移动端顶栏">
+      <button type="button" id="mobile-menu-btn" class="mobile-icon-btn" aria-label="打开导航菜单">
+        <span data-icon="menu"></span>
+      </button>
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="mobile-shop-name" class="text-sm font-extrabold truncate" style="color: var(--ink-primary);">TATA果物商店</span>
+        <span id="mobile-demo-pill" class="badge badge-amber hidden">演示</span>
+      </div>
+      <button type="button" id="mobile-theme-btn" class="mobile-icon-btn" aria-label="切换明暗主题">
+        <span id="mobile-theme-icon"></span>
+      </button>
+    </header>
+
+    <!-- Mobile Drawer Backdrop -->
+    <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop hidden no-print"></div>
+
+    <!-- Left Fixed Navigation Rail (Desktop-First 260px, Drawer on < 768px) -->
+    <aside class="sidebar" id="app-sidebar">
       <div class="flex flex-col gap-5 min-h-0 overflow-y-auto">
+        <!-- Mobile Drawer Header Close -->
+        <div class="mobile-drawer-head">
+          <span class="text-xs font-bold" style="color: var(--ink-secondary);">全部功能导航</span>
+          <button type="button" id="mobile-drawer-close-btn" class="btn btn-sm btn-outline" aria-label="关闭菜单">
+            <span data-icon="close"></span>
+          </button>
+        </div>
         <!-- Clickable TATA Brand Lockup (Returns to First Allowed View) -->
         <div>
           <button type="button" id="sidebar-logo-btn" class="brand-trigger" title="点击返回首页">
@@ -173,6 +204,19 @@
               <span>零食管理</span>
             </span>
             <span id="nav-badge-snacks" class="badge badge-crimson hidden num">0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="gifts" data-perm="gifts:view">
+            <span class="flex items-center gap-2.5">
+              <span data-icon="gift"></span>
+              <span>定制礼盒与预订</span>
+            </span>
+            <span id="nav-badge-gifts" class="badge badge-crimson hidden num">0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="labels" data-perm="labels:view">
+            <span class="flex items-center gap-2.5">
+              <span data-icon="printer"></span>
+              <span>价签贴纸打印</span>
+            </span>
           </button>
           <button type="button" class="nav-item" data-view="settlement" data-perm="settlement:view">
             <span class="flex items-center gap-2.5">
@@ -263,6 +307,29 @@
         </div>
       </div>
     </main>
+    <!-- Mobile Bottom Fixed Navigation (< 768px) -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav no-print" aria-label="移动端快捷导航">
+      <button type="button" class="mnav-item active" data-mobile-view="dashboard">
+        <span data-icon="dashboard"></span>
+        <span>看板</span>
+      </button>
+      <button type="button" class="mnav-item" data-mobile-view="oa">
+        <span data-icon="briefcase"></span>
+        <span>OA</span>
+      </button>
+      <button type="button" class="mnav-item" data-mobile-view="purchase">
+        <span data-icon="clipboard"></span>
+        <span>台账</span>
+      </button>
+      <button type="button" class="mnav-item" data-mobile-view="snacks">
+        <span data-icon="barcode"></span>
+        <span>扫码</span>
+      </button>
+      <button type="button" class="mnav-item" id="mobile-more-btn" data-mobile-action="drawer">
+        <span data-icon="more"></span>
+        <span>更多</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Modal Portal -->
@@ -271,6 +338,6 @@
   <!-- Toast Notification Stack -->
   <div id="toast-root" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=3.2.0"></script>
+  <script type="module" src="/static/js/app.js?v=4.0.0"></script>
 </body>
 </html>

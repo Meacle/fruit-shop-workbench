@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f2842f"/>
+      <stop offset="100%" stop-color="#d45512"/>
+    </linearGradient>
+    <linearGradient id="fruit" x1="20%" y1="10%" x2="80%" y2="90%">
+      <stop offset="0%" stop-color="#ffe066"/>
+      <stop offset="100%" stop-color="#f5be2c"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="278" r="146" fill="url(#fruit)" stroke="#fff8ee" stroke-width="22"/>
+  <path d="M256 132 C262 76 312 50 364 66 C340 116 298 134 256 132 Z" fill="#4ade80" stroke="#fff8ee" stroke-width="8" stroke-linejoin="round"/>
+  <line x1="256" y1="138" x2="256" y2="418" stroke="#9e411d" stroke-width="18" stroke-linecap="round"/>
+  <line x1="116" y1="278" x2="396" y2="278" stroke="#9e411d" stroke-width="18" stroke-linecap="round"/>
+  <line x1="157" y1="179" x2="355" y2="377" stroke="#9e411d" stroke-width="18" stroke-linecap="round"/>
+  <line x1="355" y1="179" x2="157" y2="377" stroke="#9e411d" stroke-width="18" stroke-linecap="round"/>
+  <circle cx="256" cy="278" r="24" fill="#fff8ee"/>
+</svg>

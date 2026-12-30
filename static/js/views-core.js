@@ -1,8 +1,8 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=3.2.0";
-import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=3.2.0";
-import { icon } from "/static/js/icons.js?v=3.2.0";
-import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=3.2.0";
-import { openRestockModal } from "/static/js/views-oa.js?v=3.2.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.0.0";
+import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=4.0.0";
+import { icon } from "/static/js/icons.js?v=4.0.0";
+import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.0.0";
+import { openDailyBriefModal, openRestockModal } from "/static/js/views-oa.js?v=4.0.0";
 
 /* =========================================================================
  * MODULE 1: 综合看板 / 我的门店工作台（普通员工自动财务脱敏）
@@ -255,6 +255,7 @@ export async function renderDashboardView() {
           ${hasPerm("purchase:view") ? `<button type="button" id="dash-go-purchase" class="btn btn-outline">${icon("clipboard", 15)}<span>食品进货台账</span></button>` : ""}
           ${hasPerm("pricing:view") ? `<button type="button" id="dash-go-bom" class="btn btn-outline">${icon("tag", 15)}<span>商品定价中心</span></button>` : ""}
           ${hasPerm("snacks:view") ? `<button type="button" id="dash-go-snacks" class="btn btn-outline">${icon("barcode", 15)}<span>零食扫码入库</span></button>` : ""}
+          <button type="button" id="dash-daily-brief-btn" class="btn btn-outline">${icon("share", 15)}<span>生成今日经营日报</span></button>
           ${hasPerm("settlement:view") ? `<button type="button" id="dash-go-settle" class="btn btn-primary">${icon("settle", 15)}<span>${ts.exists ? "复核今日打烊对账" : "执行今日打烊对账"}</span></button>` : ""}
         </div>
       </div>
@@ -414,6 +415,7 @@ export async function renderDashboardView() {
   root.querySelector("#dash-go-snacks")?.addEventListener("click", () => navigateTo("snacks"));
   root.querySelector("#dash-card-snacks")?.addEventListener("click", () => navigateTo("snacks"));
   root.querySelector("#dash-go-settle")?.addEventListener("click", () => navigateTo("settlement"));
+  root.querySelector("#dash-daily-brief-btn")?.addEventListener("click", () => openDailyBriefModal(dash.as_of_date));
   root.querySelector("#dash-go-inventory")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-shrink")?.addEventListener("click", () => navigateTo("operations", { opsTab: "inventory" }));
   root.querySelector("#dash-go-apr")?.addEventListener("click", () => navigateTo("oa", { oaTab: "approvals" }));
