@@ -128,7 +128,7 @@ def run() -> None:
                 assert r.status_code == 200, (path, r.status_code)
             assert admin.get("/sw.js").headers.get("service-worker-allowed") == "/"
             st0 = admin.get("/api/auth/status").json()
-            assert st0["app_version"] == "4.1.0"
+            assert st0["app_version"] == "4.2.0"
 
             # Unauthenticated protection on all new v4 endpoints
             for ep in [
@@ -146,7 +146,7 @@ def run() -> None:
             assert admin.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD}).status_code == 200
             assert admin.post("/api/auth/change-password", json={"old_password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD, "new_password": "V40Admin@2026"}).status_code == 200
             idx = admin.get("/").text
-            assert "?v=4.1.0" in idx and "mobile-bottom-nav" in idx and "/manifest.json" in idx
+            assert "?v=4.2.0" in idx and "mobile-bottom-nav" in idx and "/manifest.json" in idx
             print("[PASS] 2. PWA 路由、移动端框架、v4.0.0 版本号与未登录 401 门禁通过")
 
             # Create staff without view_cost_and_margin or oa:manage
@@ -264,7 +264,7 @@ def run() -> None:
             os.utime(old_bk, (old_t, old_t))
             assert staff.get("/api/system/health-detail").status_code == 403
             hd = admin.get("/api/system/health-detail").json()
-            assert hd["app_version"] == "4.1.0" and hd["upload_file_count"] == 1 and hd["disk_free_gb"] > 0
+            assert hd["app_version"] == "4.2.0" and hd["upload_file_count"] == 1 and hd["disk_free_gb"] > 0
             ab = admin.post("/api/system/auto-backup/run").json()
             assert ab["ok"] is True and ab["pruned_count"] == 1 and not old_bk.exists()
             print("[PASS] 6. Phase 5 系统健康监控与每日自动备份(30天滚动清理)通过")

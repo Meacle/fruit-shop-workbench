@@ -61,10 +61,10 @@ def run_v32_tests() -> None:
                 # 1. Version & OA nav check
                 idx = admin.get("/")
                 assert idx.status_code == 200
-                assert "?v=4.1.0" in idx.text
+                assert "?v=4.2.0" in idx.text
                 assert 'data-view="oa"' in idx.text
                 assert 'id="login-trusted-device"' in idx.text
-                assert admin.get("/api/auth/status").json()["app_version"] == "4.1.0"
+                assert admin.get("/api/auth/status").json()["app_version"] == "4.2.0"
 
                 # Login & change default admin password
                 rl = admin.post(

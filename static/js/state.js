@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
+import { apiRequest, escapeHtml } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
 
 export function todayIso() {
   const d = new Date();
@@ -51,7 +51,7 @@ export const state = {
   permissionsTree: [],
   currentView: "dashboard",
   pricingTab: "fruitcut", // fruitcut | retail
-  pricingMode: "bulk_fruit", // bulk_fruit | snack_gift
+  pricingMode: "snack_gift", // dedicated gift / snack pricing tab
   purchaseTab: "ledger", // ledger | suppliers
   giftsTab: "kanban", // kanban | ar | crm
   opsTab: "inventory", // inventory | pnl | stocktake
@@ -75,6 +75,8 @@ export const state = {
     custom_price: "",
   },
   pricingSnack: {
+    id: null,
+    category: "精品礼盒",
     item_name: "宇治抹茶冻干草莓脆",
     unit_cost: 11.2,
     packaging_cost: 0.0,
@@ -82,9 +84,12 @@ export const state = {
     target_margin_pct: 60.0,
     target_markup_pct: 150.0,
     custom_price: "",
+    note: "",
   },
   bomDraft: {
     id: null,
+    originalName: "",
+    category: "果切/拼盘",
     name: "草莓蓝莓阳光三拼盒 (400g)",
     box_spec: "450ml 高透锁鲜果切盒",
     packaging_cost: 0.0,
@@ -94,14 +99,17 @@ export const state = {
     custom_price: "",
     note: "",
     items: [
-      { fruit_name: "草莓", market_fruit_name: "", grams: 140, price_per_kg: 48, use_market_price: false, price_source: "manual", process_loss_pct: 10 },
-      { fruit_name: "蓝莓", market_fruit_name: "", grams: 80, price_per_kg: 92, use_market_price: false, price_source: "manual", process_loss_pct: 5 },
-      { fruit_name: "玉菇蜜瓜", market_fruit_name: "", grams: 180, price_per_kg: 15, use_market_price: false, price_source: "manual", process_loss_pct: 30 },
+      { fruit_name: "草莓", market_fruit_name: "", grams: 140, price_per_kg: 48, qty: 140, qty_unit: "g", unit_price: 48, price_unit: "kg", use_market_price: false, price_source: "manual", process_loss_pct: 10, _lossManual: false },
+      { fruit_name: "蓝莓", market_fruit_name: "", grams: 80, price_per_kg: 92, qty: 80, qty_unit: "g", unit_price: 92, price_unit: "kg", use_market_price: false, price_source: "manual", process_loss_pct: 5, _lossManual: false },
+      { fruit_name: "玉菇蜜瓜", market_fruit_name: "", grams: 180, price_per_kg: 15, qty: 180, qty_unit: "g", unit_price: 15, price_unit: "kg", use_market_price: false, price_source: "manual", process_loss_pct: 30, _lossManual: false },
     ],
   },
   bomInitialized: false,
   bomRecipeSearch: "",
   bomRecipeSort: "date_desc",
+  bomCategoryFilter: "",
+  bomUndoNotice: null, // { historyId, message, action, expiresAt }
+  bomUndoStack: [],
   inventoryFilter: {
     status: "ACTIVE",
     category: "",

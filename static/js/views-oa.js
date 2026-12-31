@@ -1,7 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
-import { renderColdChainTab, renderCommissionTab } from "/static/js/views-foodsafety.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canManageOa, closeModal, currentMonthIso, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.2.0";
+import { renderColdChainTab, renderCommissionTab } from "/static/js/views-foodsafety.js?v=4.2.0";
 
 const OA_TABS = [
   ["attendance", "1. 打卡与工时薪资"],

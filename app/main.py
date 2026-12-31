@@ -41,6 +41,7 @@ from app.auth import (
     mask_inventory_response,
     mask_purchase_ledger_response,
     mask_purchase_record,
+    mask_retail_pricing_item,
     mask_snack_batch,
     mask_snack_product,
     mask_snacks_overview,
@@ -169,6 +170,20 @@ from app.miniprogram import (
     build_miniprogram_product_template_xlsx,
     parse_miniprogram_order_report,
     parse_miniprogram_sales_report,
+)
+from app.pricing_v42 import (
+    build_pricing_excel,
+    create_retail_pricing_item,
+    delete_retail_pricing_item,
+    export_pricing_json,
+    import_pricing_json,
+    insert_recipe_items,
+    list_recipe_history,
+    list_retail_pricing_items,
+    normalize_recipe_category,
+    restore_recipe_from_history,
+    snapshot_recipe_history,
+    update_retail_pricing_item,
 )
 from app.purchase_ledger import (
     build_purchase_excel,
@@ -361,8 +376,12 @@ class PricingCalcReq(BaseModel):
 class BomItemInput(BaseModel):
     fruit_name: str
     market_fruit_name: str = ""
-    grams: float = Field(gt=0.0)
-    price_per_kg: float = Field(default=0.0, ge=0.0)
+    grams: float | None = Field(default=None, gt=0.0)
+    price_per_kg: float | None = Field(default=None, ge=0.0)
+    qty: float | None = Field(default=None, gt=0.0)
+    qty_unit: str | None = Field(default=None, pattern="^(g|jin|kg|piece)$")
+    unit_price: float | None = Field(default=None, ge=0.0)
+    price_unit: str | None = Field(default=None, pattern="^(kg|jin|g|piece)$")
     use_market_price: bool = False
     price_source: str = Field(default="manual", pattern="^(manual|purchase|market)$")
     process_loss_pct: float = Field(default=15.0, ge=0.0, lt=95.0)
@@ -379,6 +398,7 @@ class BomCalcReq(BaseModel):
 
 class BomRecipeSaveReq(BaseModel):
     name: str
+    category: str = "果切/拼盘"
     box_spec: str = "标准果切盒"
     packaging_cost: float = Field(default=0.0, ge=0.0)
     pricing_mode: str = Field(default="margin", pattern="^(margin|markup|custom_price)$")
@@ -801,12 +821,14 @@ def api_calculate_fruit_cut_bom(req: BomCalcReq, request: Request) -> dict[str, 
 def api_create_fruit_cut_recipe(req: BomRecipeSaveReq, request: Request) -> dict[str, Any]:
     r_name = req.name.strip()
     if not r_name:
-        raise HTTPException(status_code=400, detail="果切配方名称不能为空")
+        raise HTTPException(status_code=400, detail="上架单品名称不能为空")
+    cat = normalize_recipe_category(req.category)
+    items_payload = [i.model_dump() for i in req.items]
     with get_db() as conn:
         try:
             calc = calculate_fruit_cut_bom(
                 conn,
-                items=[i.model_dump() for i in req.items],
+                items=items_payload,
                 packaging_cost=0.0,
                 target_margin_pct=req.target_margin_pct,
                 rate_mode="markup" if req.pricing_mode == "markup" else "margin",
@@ -822,11 +844,12 @@ def api_create_fruit_cut_recipe(req: BomRecipeSaveReq, request: Request) -> dict
             cur = conn.execute(
                 """
                 INSERT INTO fruit_cut_recipes (
-                    name, box_spec, packaging_cost, target_margin_pct, pricing_mode, custom_price, note, created_at, updated_at
-                ) VALUES (?, ?, 0.0, ?, ?, ?, ?, ?, ?)
+                    name, category, box_spec, packaging_cost, target_margin_pct, pricing_mode, custom_price, note, created_at, updated_at
+                ) VALUES (?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     r_name,
+                    cat,
                     req.box_spec.strip() or "标准果切盒",
                     stored_margin,
                     req.pricing_mode,
@@ -837,29 +860,11 @@ def api_create_fruit_cut_recipe(req: BomRecipeSaveReq, request: Request) -> dict
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】，请更换名称或直接更新原配方") from exc
+            raise HTTPException(status_code=400, detail=f"已存在同名上架单品【{r_name}】，请更换名称或直接覆盖修改原单品") from exc
 
         recipe_id = int(cur.lastrowid)
-        for item in req.items:
-            p_src = item.price_source if item.price_source in ("manual", "purchase", "market") else ("market" if item.use_market_price else "manual")
-            conn.execute(
-                """
-                INSERT INTO fruit_cut_recipe_items (
-                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, price_source, process_loss_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    recipe_id,
-                    item.fruit_name.strip(),
-                    item.market_fruit_name.strip() if p_src in ("market", "purchase") else "",
-                    round(item.grams, 1),
-                    round(item.price_per_kg, 2),
-                    1 if p_src == "market" else 0,
-                    p_src,
-                    round(item.process_loss_pct, 1),
-                ),
-            )
-        _audit(conn, request, "pricing", "recipe_create", r_name, f"新增果切配方（{len(req.items)} 种原料）")
+        insert_recipe_items(conn, recipe_id, items_payload)
+        _audit(conn, request, "pricing", "recipe_create", r_name, f"新增单品定价（{cat}，{len(req.items)} 种原料）")
         recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
         out = recipes[0]
         return out if _is_fin_visible(request) else mask_fruit_cut_recipe(out)
@@ -869,15 +874,17 @@ def api_create_fruit_cut_recipe(req: BomRecipeSaveReq, request: Request) -> dict
 def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq, request: Request) -> dict[str, Any]:
     r_name = req.name.strip()
     if not r_name:
-        raise HTTPException(status_code=400, detail="果切配方名称不能为空")
+        raise HTTPException(status_code=400, detail="上架单品名称不能为空")
+    cat = normalize_recipe_category(req.category)
+    items_payload = [i.model_dump() for i in req.items]
     with get_db() as conn:
-        exists = conn.execute("SELECT id FROM fruit_cut_recipes WHERE id = ?", (recipe_id,)).fetchone()
+        exists = conn.execute("SELECT id, name FROM fruit_cut_recipes WHERE id = ?", (recipe_id,)).fetchone()
         if not exists:
-            raise HTTPException(status_code=404, detail="未找到指定果切配方")
+            raise HTTPException(status_code=404, detail="未找到指定单品配方")
         try:
             calc = calculate_fruit_cut_bom(
                 conn,
-                items=[i.model_dump() for i in req.items],
+                items=items_payload,
                 packaging_cost=0.0,
                 target_margin_pct=req.target_margin_pct,
                 rate_mode="markup" if req.pricing_mode == "markup" else "margin",
@@ -887,17 +894,21 @@ def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq, request: 
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        # 覆盖前自动记录历史快照，支持 15 秒一键撤销与长期回滚
+        history_id = snapshot_recipe_history(conn, recipe_id, "UPDATE", getattr(request.state, "user", None))
+
         stored_margin = min(99.0, max(0.0, float(calc["target_margin_pct"])))
         try:
             conn.execute(
                 """
                 UPDATE fruit_cut_recipes
-                SET name = ?, box_spec = ?, packaging_cost = 0.0, target_margin_pct = ?,
+                SET name = ?, category = ?, box_spec = ?, packaging_cost = 0.0, target_margin_pct = ?,
                     pricing_mode = ?, custom_price = ?, note = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
                     r_name,
+                    cat,
                     req.box_spec.strip() or "标准果切盒",
                     stored_margin,
                     req.pricing_mode,
@@ -908,31 +919,14 @@ def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq, request: 
                 ),
             )
         except sqlite3.IntegrityError as exc:
-            raise HTTPException(status_code=400, detail=f"已存在同名果切配方【{r_name}】") from exc
+            raise HTTPException(status_code=400, detail=f"已存在同名上架单品【{r_name}】") from exc
 
         conn.execute("DELETE FROM fruit_cut_recipe_items WHERE recipe_id = ?", (recipe_id,))
-        for item in req.items:
-            p_src = item.price_source if item.price_source in ("manual", "purchase", "market") else ("market" if item.use_market_price else "manual")
-            conn.execute(
-                """
-                INSERT INTO fruit_cut_recipe_items (
-                    recipe_id, fruit_name, market_fruit_name, grams, price_per_kg, use_market_price, price_source, process_loss_pct
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    recipe_id,
-                    item.fruit_name.strip(),
-                    item.market_fruit_name.strip() if p_src in ("market", "purchase") else "",
-                    round(item.grams, 1),
-                    round(item.price_per_kg, 2),
-                    1 if p_src == "market" else 0,
-                    p_src,
-                    round(item.process_loss_pct, 1),
-                ),
-            )
-        _audit(conn, request, "pricing", "recipe_update", r_name, f"修改果切配方 #{recipe_id}（{len(req.items)} 种原料）")
+        insert_recipe_items(conn, recipe_id, items_payload)
+        _audit(conn, request, "pricing", "recipe_update", r_name, f"覆盖修改单品 #{recipe_id}（{cat}，{len(req.items)} 种原料，快照 #{history_id}）")
         recipes = [r for r in list_fruit_cut_recipes(conn) if r["id"] == recipe_id]
         out = recipes[0]
+        out["history_id"] = history_id
         return out if _is_fin_visible(request) else mask_fruit_cut_recipe(out)
 
 
@@ -940,11 +934,158 @@ def api_update_fruit_cut_recipe(recipe_id: int, req: BomRecipeSaveReq, request: 
 def api_delete_fruit_cut_recipe(recipe_id: int, request: Request) -> dict[str, Any]:
     with get_db() as conn:
         row = conn.execute("SELECT name FROM fruit_cut_recipes WHERE id = ?", (recipe_id,)).fetchone()
-        cur = conn.execute("DELETE FROM fruit_cut_recipes WHERE id = ?", (recipe_id,))
-        if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="未找到指定果切配方")
-        _audit(conn, request, "pricing", "recipe_delete", row["name"] if row else f"#{recipe_id}", f"删除果切配方 #{recipe_id}")
-        return {"ok": True, "deleted_id": recipe_id}
+        if not row:
+            raise HTTPException(status_code=404, detail="未找到指定单品配方")
+        history_id = snapshot_recipe_history(conn, recipe_id, "DELETE", getattr(request.state, "user", None))
+        conn.execute("DELETE FROM fruit_cut_recipes WHERE id = ?", (recipe_id,))
+        _audit(conn, request, "pricing", "recipe_delete", row["name"], f"删除单品 #{recipe_id}（可从回收站 #{history_id} 恢复）")
+        return {"ok": True, "deleted_id": recipe_id, "deleted_name": row["name"], "history_id": history_id}
+
+
+# -------------------- v4.2.0: Pricing History, Undo, Export/Import & Retail Items --------------------
+
+
+@app.get("/api/fruit-cut/history")
+def api_list_pricing_history(
+    request: Request,
+    recipe_id: int | None = Query(default=None),
+    action: str = Query(default=""),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> dict[str, Any]:
+    include_fin = _is_fin_visible(request)
+    with get_db() as conn:
+        items = list_recipe_history(
+            conn,
+            recipe_id=recipe_id,
+            action=action,
+            limit=limit,
+            include_financial=include_fin,
+        )
+    return {"count": len(items), "items": items, "financial_masked": not include_fin}
+
+
+@app.post("/api/fruit-cut/history/{history_id}/restore")
+def api_restore_pricing_history(history_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        try:
+            res = restore_recipe_from_history(conn, history_id, getattr(request.state, "user", None))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        rec = res.get("recipe")
+        if rec:
+            _audit(conn, request, "pricing", "recipe_restore", rec["name"], f"从历史快照 #{history_id} 恢复单品（来源操作: {res['action']}）")
+        if rec and not _is_fin_visible(request):
+            res["recipe"] = mask_fruit_cut_recipe(rec)
+        return res
+
+
+@app.get("/api/fruit-cut/export.xlsx")
+def api_export_pricing_excel(request: Request) -> Response:
+    include_fin = _is_fin_visible(request)
+    with get_db() as conn:
+        settings = get_settings(conn)
+        shop_name = str(settings.get("shop_name") or "TATA果物商店")
+        xlsx_bytes, filename = build_pricing_excel(conn, include_financial=include_fin, shop_name=shop_name)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"tata-pricing.xlsx\"; filename*=UTF-8''{quote(filename)}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/fruit-cut/export.json")
+def api_export_pricing_json(request: Request) -> Response:
+    if not _is_fin_visible(request):
+        raise HTTPException(status_code=403, detail="当前账号无财务权限，不能导出含成本与毛利的 JSON 备份")
+    with get_db() as conn:
+        settings = get_settings(conn)
+        shop_name = str(settings.get("shop_name") or "TATA果物商店")
+        raw_bytes, filename = export_pricing_json(conn, shop_name=shop_name)
+    return Response(
+        content=raw_bytes,
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename=\"tata-pricing-backup.json\"; filename*=UTF-8''{quote(filename)}",
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/fruit-cut/import.json")
+def api_import_pricing_json(
+    request: Request,
+    mode: str = Query(default="append"),
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    if not _is_fin_visible(request):
+        raise HTTPException(status_code=403, detail="当前账号无财务权限，不能导入定价备份")
+    eff_mode = str(payload.get("mode") or mode or "append").strip()
+    backup_data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    with get_db() as conn:
+        try:
+            res = import_pricing_json(conn, backup_data, mode=eff_mode, actor_user=getattr(request.state, "user", None))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _audit(
+            conn,
+            request,
+            "pricing",
+            "pricing_import",
+            f"JSON导入({eff_mode})",
+            f"单品 新增{res['created_recipes']}/覆盖{res['updated_recipes']}/跳过{res['skipped_recipes']}；礼盒零食 新增{res['created_retail']}/覆盖{res['updated_retail']}/跳过{res['skipped_retail']}",
+        )
+        return res
+
+
+@app.get("/api/pricing/retail-items")
+def api_list_retail_pricing_items(request: Request) -> dict[str, Any]:
+    include_fin = _is_fin_visible(request)
+    with get_db() as conn:
+        items = list_retail_pricing_items(conn)
+    if not include_fin:
+        items = [mask_retail_pricing_item(it) for it in items]
+    return {"count": len(items), "items": items, "financial_masked": not include_fin}
+
+
+@app.post("/api/pricing/retail-items", status_code=201)
+def api_create_retail_pricing_item(request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not _is_fin_visible(request):
+        raise HTTPException(status_code=403, detail="当前账号无财务权限，不能维护礼盒/零食成本定价")
+    with get_db() as conn:
+        try:
+            item = create_retail_pricing_item(conn, payload)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _audit(conn, request, "pricing", "retail_create", item["name"], f"新增礼盒/零食定价（{item['category']}）")
+        return {"ok": True, "item": item}
+
+
+@app.put("/api/pricing/retail-items/{item_id}")
+def api_update_retail_pricing_item(item_id: int, request: Request, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not _is_fin_visible(request):
+        raise HTTPException(status_code=403, detail="当前账号无财务权限，不能修改礼盒/零食成本定价")
+    with get_db() as conn:
+        try:
+            item = update_retail_pricing_item(conn, item_id, payload)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _audit(conn, request, "pricing", "retail_update", item["name"], f"修改礼盒/零食定价 #{item_id}")
+        return {"ok": True, "item": item}
+
+
+@app.delete("/api/pricing/retail-items/{item_id}")
+def api_delete_retail_pricing_item(item_id: int, request: Request) -> dict[str, Any]:
+    with get_db() as conn:
+        row = conn.execute("SELECT name FROM pricing_retail_items WHERE id = ?", (item_id,)).fetchone()
+        if not delete_retail_pricing_item(conn, item_id):
+            raise HTTPException(status_code=404, detail="未找到指定礼盒/零食定价记录")
+        _audit(conn, request, "pricing", "retail_delete", row["name"] if row else f"#{item_id}", f"删除礼盒/零食定价 #{item_id}")
+        return {"ok": True, "deleted_id": item_id}
 
 
 # -------------------- Module 3: Prepaid Card Ledger (De-sensitized) --------------------

@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS monthly_expenses (
 CREATE TABLE IF NOT EXISTS fruit_cut_recipes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT '果切/拼盘',
     box_spec TEXT NOT NULL DEFAULT '标准果切盒',
     packaging_cost REAL NOT NULL DEFAULT 0.0 CHECK(packaging_cost >= 0),
     target_margin_pct REAL NOT NULL DEFAULT 50.0 CHECK(target_margin_pct >= 0 AND target_margin_pct < 100),
@@ -206,9 +207,39 @@ CREATE TABLE IF NOT EXISTS fruit_cut_recipe_items (
     market_fruit_name TEXT NOT NULL DEFAULT '',
     grams REAL NOT NULL CHECK(grams > 0),
     price_per_kg REAL NOT NULL CHECK(price_per_kg >= 0),
+    qty REAL NOT NULL DEFAULT 0.0,
+    qty_unit TEXT NOT NULL DEFAULT 'g',
+    unit_price REAL NOT NULL DEFAULT 0.0,
+    price_unit TEXT NOT NULL DEFAULT 'kg',
     use_market_price INTEGER NOT NULL DEFAULT 0,
     price_source TEXT NOT NULL DEFAULT 'manual',
     process_loss_pct REAL NOT NULL DEFAULT 15.0 CHECK(process_loss_pct >= 0 AND process_loss_pct < 95)
+);
+
+CREATE TABLE IF NOT EXISTS pricing_recipe_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recipe_id INTEGER,
+    recipe_name TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('UPDATE', 'DELETE')),
+    snapshot_json TEXT NOT NULL,
+    actor_username TEXT NOT NULL DEFAULT '',
+    actor_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pricing_retail_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    category TEXT NOT NULL DEFAULT '精品礼盒',
+    unit_cost REAL NOT NULL DEFAULT 0.0 CHECK(unit_cost >= 0),
+    packaging_cost REAL NOT NULL DEFAULT 0.0 CHECK(packaging_cost >= 0),
+    pricing_mode TEXT NOT NULL DEFAULT 'margin',
+    target_margin_pct REAL NOT NULL DEFAULT 50.0 CHECK(target_margin_pct >= 0 AND target_margin_pct < 100),
+    target_markup_pct REAL NOT NULL DEFAULT 100.0 CHECK(target_markup_pct >= 0),
+    custom_price REAL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS fruit_loss_presets (
@@ -666,6 +697,8 @@ CREATE INDEX IF NOT EXISTS idx_b2b_due ON b2b_receivables(status, due_date ASC);
 CREATE INDEX IF NOT EXISTS idx_b2b_pay_rec ON b2b_payments(receivable_id, pay_date DESC);
 CREATE INDEX IF NOT EXISTS idx_crm_tags ON crm_customers(favorite_tags);
 CREATE INDEX IF NOT EXISTS idx_cold_chain_date ON cold_chain_logs(log_date DESC, shift);
+CREATE INDEX IF NOT EXISTS idx_pricing_history_recipe ON pricing_recipe_history(recipe_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_pricing_history_created ON pricing_recipe_history(id DESC);
 """
 
 
@@ -1026,11 +1059,74 @@ def _run_incremental_migrations(conn: sqlite3.Connection) -> None:
                 (cat, title, md, tags, ts, ts),
             )
 
+    # 15. v4.2.0 商品定价中心增量迁移（仅新增字段与安全回填，严禁重建表或清空已有数据）
+    r_cols_v42 = {r[1] for r in conn.execute("PRAGMA table_info(fruit_cut_recipes)").fetchall()}
+    if "category" not in r_cols_v42:
+        conn.execute("ALTER TABLE fruit_cut_recipes ADD COLUMN category TEXT NOT NULL DEFAULT '果切/拼盘'")
+
+    ri_cols_v42 = {r[1] for r in conn.execute("PRAGMA table_info(fruit_cut_recipe_items)").fetchall()}
+    for col_name, col_def in (
+        ("qty", "REAL NOT NULL DEFAULT 0.0"),
+        ("qty_unit", "TEXT NOT NULL DEFAULT 'g'"),
+        ("unit_price", "REAL NOT NULL DEFAULT 0.0"),
+        ("price_unit", "TEXT NOT NULL DEFAULT 'kg'"),
+    ):
+        if col_name not in ri_cols_v42:
+            conn.execute(f"ALTER TABLE fruit_cut_recipe_items ADD COLUMN {col_name} {col_def}")
+    conn.execute(
+        """
+        UPDATE fruit_cut_recipe_items
+        SET qty = grams, qty_unit = 'g', unit_price = price_per_kg, price_unit = 'kg'
+        WHERE qty <= 0
+        """
+    )
+
+
+def _backup_before_pricing_v42_upgrade(target_db: Path) -> Path | None:
+    """升级至定价中心 v4.2.0 结构前，自动通过 SQLite 在线备份 API 保存 pre_pricing_upgrade_*.db。"""
+    if not target_db.exists() or target_db.stat().st_size == 0:
+        return None
+    check_conn = sqlite3.connect(str(target_db), timeout=15.0)
+    try:
+        tables = {
+            r[0]
+            for r in check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "fruit_cut_recipes" not in tables:
+            return None
+        r_cols = {r[1] for r in check_conn.execute("PRAGMA table_info(fruit_cut_recipes)").fetchall()}
+        ri_cols = {r[1] for r in check_conn.execute("PRAGMA table_info(fruit_cut_recipe_items)").fetchall()}
+        need_backup = (
+            "category" not in r_cols
+            or "qty_unit" not in ri_cols
+            or "price_unit" not in ri_cols
+            or "pricing_recipe_history" not in tables
+        )
+        if not need_backup:
+            return None
+        backup_dir = target_db.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        target = backup_dir / f"pre_pricing_upgrade_{stamp}.db"
+        suffix = 1
+        while target.exists():
+            target = backup_dir / f"pre_pricing_upgrade_{stamp}_{suffix}.db"
+            suffix += 1
+        dst_conn = sqlite3.connect(str(target))
+        try:
+            check_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+        return target
+    finally:
+        check_conn.close()
+
 
 def init_schema(db_path: Path | None = None) -> None:
     target_db = db_path if db_path is not None else DB_PATH
     target_db.parent.mkdir(parents=True, exist_ok=True)
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    _backup_before_pricing_v42_upgrade(target_db)
     with get_db(target_db) as conn:
         conn.executescript(SCHEMA_SQL)
         ts = now_str()

@@ -1,9 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canViewFinance, closeModal, hasAnyPerm, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
-import { openDailyBriefModal } from "/static/js/views-oa.js?v=4.1.0";
-import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.1.0";
-import { renderStocktakeSubView } from "/static/js/views-supply.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canViewFinance, closeModal, hasAnyPerm, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.2.0";
+import { openDailyBriefModal } from "/static/js/views-oa.js?v=4.2.0";
+import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.2.0";
+import { renderStocktakeSubView } from "/static/js/views-supply.js?v=4.2.0";
 
 /* =========================================================================
  * MODULE 4: 每日打烊对账 (收支汇总 + 当日货品成本 + 小程序订单/销量报表一键导入)
@@ -1455,7 +1455,7 @@ export async function renderSettingsView() {
   ]);
   const s = data.settings;
   const upd = updStatus || {
-    app_version: "4.1.0",
+    app_version: "4.2.0",
     is_git_repo: false,
     branch: s.update_branch || "main",
     local_commit_short: "未知",

@@ -1,5 +1,5 @@
-import { apiRequest, escapeHtml, setAuthHooks } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
+import { apiRequest, escapeHtml, setAuthHooks } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
 import {
   applyNavPermissions,
   applyTheme,
@@ -14,16 +14,16 @@ import {
   setAuthUser,
   state,
   toast,
-} from "/static/js/state.js?v=4.1.0";
-import { renderAdminView } from "/static/js/views-admin.js?v=4.1.0";
-import { renderFruitCutBomView, renderPricingCenterView } from "/static/js/views-bom.js?v=4.1.0";
-import { renderDashboardView, renderMarketView } from "/static/js/views-core.js?v=4.1.0";
-import { renderGiftsView } from "/static/js/views-gifts.js?v=4.1.0";
-import { renderLabelsView } from "/static/js/views-labels.js?v=4.1.0";
-import { renderOaView } from "/static/js/views-oa.js?v=4.1.0";
-import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js?v=4.1.0";
-import { renderPurchaseLedgerView } from "/static/js/views-purchase.js?v=4.1.0";
-import { renderSnacksView } from "/static/js/views-snacks.js?v=4.1.0";
+} from "/static/js/state.js?v=4.2.0";
+import { renderAdminView } from "/static/js/views-admin.js?v=4.2.0";
+import { renderFruitCutBomView, renderPricingCenterView } from "/static/js/views-bom.js?v=4.2.0";
+import { renderDashboardView, renderMarketView } from "/static/js/views-core.js?v=4.2.0";
+import { renderGiftsView } from "/static/js/views-gifts.js?v=4.2.0";
+import { renderLabelsView } from "/static/js/views-labels.js?v=4.2.0";
+import { renderOaView } from "/static/js/views-oa.js?v=4.2.0";
+import { renderOperationsView, renderSettingsView, renderSettlementView } from "/static/js/views-ops.js?v=4.2.0";
+import { renderPurchaseLedgerView } from "/static/js/views-purchase.js?v=4.2.0";
+import { renderSnacksView } from "/static/js/views-snacks.js?v=4.2.0";
 
 function hydrateStaticIcons() {
   document.querySelectorAll("[data-icon]").forEach((el) => {
@@ -216,7 +216,7 @@ async function performLogout() {
   showLoginGate({
     showDefaultHint: Boolean(st?.show_default_admin_hint),
     shopName: st?.shop_name || "",
-    version: st?.app_version || "4.1.0",
+    version: st?.app_version || "4.2.0",
   });
   toast("已安全退出登录", "ok");
 }
@@ -229,7 +229,7 @@ function bindAuthEvents() {
         errorMsg: "登录状态已失效或服务已重启，请重新登录",
         showDefaultHint: Boolean(st?.show_default_admin_hint),
         shopName: st?.shop_name || "",
-        version: st?.app_version || "4.1.0",
+        version: st?.app_version || "4.2.0",
       });
     },
     onPasswordChangeRequired: () => {
@@ -391,7 +391,7 @@ async function initApp() {
     showLoginGate({
       showDefaultHint: Boolean(st?.show_default_admin_hint),
       shopName: st?.shop_name || "TATA果物商店",
-      version: st?.app_version || "4.1.0",
+      version: st?.app_version || "4.2.0",
     });
     return;
   }
@@ -410,7 +410,7 @@ async function initApp() {
     showLoginGate({
       showDefaultHint: Boolean(st?.show_default_admin_hint),
       shopName: st?.shop_name || "TATA果物商店",
-      version: st?.app_version || "4.1.0",
+      version: st?.app_version || "4.2.0",
     });
   }
 }

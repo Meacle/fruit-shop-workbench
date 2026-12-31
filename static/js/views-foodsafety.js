@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canManageOa, currentMonthIso, refreshGlobalMeta, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canManageOa, currentMonthIso, refreshGlobalMeta, toast, todayIso } from "/static/js/state.js?v=4.2.0";
 
 let ccMonth = currentMonthIso();
 

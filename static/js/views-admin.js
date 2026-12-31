@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { closeModal, openModal, state, toast } from "/static/js/state.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { closeModal, openModal, state, toast } from "/static/js/state.js?v=4.2.0";
 
 const MODULE_LABELS = {
   auth: "账号与登录",

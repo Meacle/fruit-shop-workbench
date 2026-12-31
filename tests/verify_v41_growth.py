@@ -88,7 +88,7 @@ def run() -> None:
             batch_id = c.execute("SELECT last_insert_rowid()").fetchone()[0]
 
         with TestClient(app) as admin:
-            assert admin.get("/api/auth/status").json()["app_version"] == "4.1.0"
+            assert admin.get("/api/auth/status").json()["app_version"] == "4.2.0"
             for ep in ["/api/b2b/receivables", "/api/clearance/candidates", "/api/crm/customers", "/api/oa/cold-chain", "/api/advisor/overview", "/api/system/webhook/config", "/api/oa/commissions"]:
                 assert admin.get(ep).status_code == 401, ep
             assert admin.post("/api/auth/login", json={"username": "admin", "password": auth_mod.DEFAULT_ADMIN_FALLBACK_PASSWORD}).status_code == 200

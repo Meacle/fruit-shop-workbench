@@ -1,7 +1,7 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=4.1.0";
-import { renderB2bArSubView, renderCrmSubView } from "/static/js/views-growth.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast } from "/static/js/state.js?v=4.2.0";
+import { renderB2bArSubView, renderCrmSubView } from "/static/js/views-growth.js?v=4.2.0";
 
 const COLUMNS = [
   { key: "PENDING", label: "待配货", badge: "badge-amber" },

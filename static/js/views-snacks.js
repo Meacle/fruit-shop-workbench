@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canViewFinance, closeModal, hasPerm, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.2.0";
 
 /* =========================================================================
  * MODULE: 零食管理 (Barcode Scan Stock-in + 45d/30d Expiry + Mini-program XLSX)

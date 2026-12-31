@@ -414,16 +414,24 @@ def get_label_catalog(conn: sqlite3.Connection) -> dict[str, Any]:
 
     for r in recipes:
         costing = r.get("costing") or {}
-        total_grams = sum(float(i.get("grams") or 0) for i in costing.get("items") or [])
+        total_grams = float(costing.get("total_net_grams") or 0.0)
+        spec_summary = str(costing.get("spec_summary") or "").strip()
+        base_spec = str(r.get("box_spec") or "标准果切盒").strip()
+        if total_grams <= 0 and spec_summary:
+            spec_text = f"{base_spec} ({spec_summary})"
+            net_weight_g = 0
+        else:
+            spec_text = base_spec
+            net_weight_g = int(round(total_grams)) if total_grams > 0 else 350
         suggested = r.get("custom_price") if r.get("pricing_mode") == "custom_price" and r.get("custom_price") else costing.get("suggested_price", 0.0)
         items.append(
             {
                 "uid": f"recipe-{r['id']}",
                 "source_type": "fruitcut",
-                "source_label": "果切配方",
+                "source_label": str(r.get("category") or "果切配方"),
                 "name": r["name"],
-                "spec": r.get("box_spec") or "标准果切盒",
-                "net_weight_g": int(round(total_grams)) if total_grams > 0 else 350,
+                "spec": spec_text,
+                "net_weight_g": net_weight_g,
                 "price": round(float(suggested or 0.0), 2),
                 "unit": "盒",
                 "shelf_life_days": 1,

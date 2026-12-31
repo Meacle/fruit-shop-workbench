@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canManageOa, canViewFinance, closeModal, hasPerm, openModal, state, toast } from "/static/js/state.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canManageOa, canViewFinance, closeModal, hasPerm, openModal, state, toast } from "/static/js/state.js?v=4.2.0";
 
 function openSupplierModal(supplier = null, onSaved = null) {
   const isEdit = Boolean(supplier && supplier.id);

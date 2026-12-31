@@ -1,9 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.1.0";
-import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
-import { openDailyBriefModal, openRestockModal } from "/static/js/views-oa.js?v=4.1.0";
-import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney, fmtNum } from "/static/js/api.js?v=4.2.0";
+import { renderMarketHistoryChart, renderRevenueCashChart, renderShrinkageBarChart } from "/static/js/charts.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canManageOa, canViewFinance, closeModal, hasPerm, navigateTo, openModal, refreshGlobalMeta, state, toast, todayIso } from "/static/js/state.js?v=4.2.0";
+import { openDailyBriefModal, openRestockModal } from "/static/js/views-oa.js?v=4.2.0";
+import { openEveningClearanceModal } from "/static/js/views-growth.js?v=4.2.0";
 
 /* =========================================================================
  * MODULE 1: 综合看板 / 我的门店工作台（普通员工自动财务脱敏）

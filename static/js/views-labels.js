@@ -1,6 +1,6 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { toast } from "/static/js/state.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { toast } from "/static/js/state.js?v=4.2.0";
 
 let templateMode = "sticker_50x30"; // sticker_50x30 | sticker_58 | shelf_a4
 let selectedQueue = [];

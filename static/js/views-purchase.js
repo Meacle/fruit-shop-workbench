@@ -1,9 +1,9 @@
-import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.1.0";
-import { icon } from "/static/js/icons.js?v=4.1.0";
-import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=4.1.0";
-import { openRestockModal } from "/static/js/views-oa.js?v=4.1.0";
-import { openCrmMatchModal } from "/static/js/views-growth.js?v=4.1.0";
-import { renderSuppliersRadarSubView } from "/static/js/views-supply.js?v=4.1.0";
+import { apiRequest, escapeHtml, fmtMoney } from "/static/js/api.js?v=4.2.0";
+import { icon } from "/static/js/icons.js?v=4.2.0";
+import { canViewFinance, closeModal, hasPerm, openModal, state, toast, todayIso } from "/static/js/state.js?v=4.2.0";
+import { openRestockModal } from "/static/js/views-oa.js?v=4.2.0";
+import { openCrmMatchModal } from "/static/js/views-growth.js?v=4.2.0";
+import { renderSuppliersRadarSubView } from "/static/js/views-supply.js?v=4.2.0";
 
 /* =========================================================================
  * MODULE: 食品进货台账 (Food Purchase Ledger)

@@ -311,6 +311,8 @@ def mask_fruit_cut_costing(costing: dict[str, Any]) -> dict[str, Any]:
     for item in out.get("items") or []:
         item["price_per_kg"] = None
         item["price_per_gram"] = None
+        item["unit_price"] = None
+        item["unit_cost_label"] = None
         item["item_cost"] = None
         item["cost_share_pct"] = None
         item["price_source"] = "hidden"
@@ -324,6 +326,24 @@ def mask_fruit_cut_costing(costing: dict[str, Any]) -> dict[str, Any]:
         "markup_pct",
         "gross_profit",
         "cost_per_500g",
+    ):
+        if key in out:
+            out[key] = None
+    out["financial_masked"] = True
+    return out
+
+
+def mask_retail_pricing_item(item: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(item)
+    for key in (
+        "unit_cost",
+        "packaging_cost",
+        "effective_cost",
+        "breakeven_price",
+        "target_margin_pct",
+        "target_markup_pct",
+        "markup_pct",
+        "gross_profit",
     ):
         if key in out:
             out[key] = None
@@ -1493,15 +1513,34 @@ def resolve_required_permission(method: str, path: str) -> str | tuple[str, ...]
         return ("market:edit",)
 
     # Pricing & Fruit Cut BOM
-    if p in ("/api/fruit-cut/recipes", "/api/fruit-cut/loss-presets") and m == "GET":
+    if p in (
+        "/api/fruit-cut/recipes",
+        "/api/fruit-cut/loss-presets",
+        "/api/fruit-cut/history",
+        "/api/fruit-cut/export.xlsx",
+        "/api/fruit-cut/export.json",
+        "/api/pricing/retail-items",
+    ) and m == "GET":
         return ("pricing:view",)
     if p in ("/api/fruit-cut/calculate", "/api/pricing/calculate") and m == "POST":
         return ("pricing:view",)
     if p == "/api/fruit-cut/purchase-prices" and m == "GET":
         return ("pricing:view", "purchase:view")
-    if p in ("/api/fruit-cut/recipes", "/api/fruit-cut/loss-presets") and m == "POST":
+    if p in (
+        "/api/fruit-cut/recipes",
+        "/api/fruit-cut/loss-presets",
+        "/api/fruit-cut/import.json",
+        "/api/pricing/retail-items",
+    ) and m == "POST":
+        return ("pricing:edit",)
+    if re.match(r"^/api/fruit-cut/history/\d+/restore$", p) and m == "POST":
         return ("pricing:edit",)
     if re.match(r"^/api/fruit-cut/recipes/\d+$", p):
+        if m == "PUT":
+            return ("pricing:edit",)
+        if m == "DELETE":
+            return ("pricing:delete",)
+    if re.match(r"^/api/pricing/retail-items/\d+$", p):
         if m == "PUT":
             return ("pricing:edit",)
         if m == "DELETE":

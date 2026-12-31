@@ -441,6 +441,76 @@ def _latest_market_price_map(conn: sqlite3.Connection) -> dict[str, dict[str, An
     }
 
 
+WEIGHT_TO_GRAMS: dict[str, float] = {"g": 1.0, "jin": 500.0, "kg": 1000.0}
+PRICE_UNIT_TO_GRAMS: dict[str, float] = {"g": 1.0, "jin": 500.0, "kg": 1000.0}
+QTY_UNIT_LABELS: dict[str, str] = {"g": "g", "jin": "斤", "kg": "kg", "piece": "个"}
+PRICE_UNIT_LABELS: dict[str, str] = {"kg": "元/kg", "jin": "元/斤", "g": "元/g", "piece": "元/个"}
+
+
+def _fmt_qty_clean(val: float) -> str:
+    num = float(val or 0.0)
+    if abs(num - round(num)) < 1e-6:
+        return str(int(round(num)))
+    return f"{num:.3f}".rstrip("0").rstrip(".")
+
+
+def normalize_bom_item_raw(raw: dict[str, Any]) -> dict[str, Any]:
+    """向后兼容地规范化原料行（兼容旧版仅 grams/price_per_kg 的数据与新版多单位数据）。"""
+    raw_qty = raw.get("qty")
+    raw_grams = raw.get("grams")
+    has_new_qty = raw_qty is not None and float(raw_qty or 0.0) > 0.0
+
+    qty_unit = str(raw.get("qty_unit") or "g").strip().lower()
+    if qty_unit not in QTY_UNIT_LABELS:
+        qty_unit = "g"
+
+    price_unit = str(raw.get("price_unit") or "kg").strip().lower()
+    if price_unit not in PRICE_UNIT_LABELS:
+        price_unit = "kg"
+
+    if has_new_qty:
+        qty = float(raw_qty)
+    else:
+        qty = float(raw_grams or 0.0)
+        if not raw.get("qty_unit"):
+            qty_unit = "g"
+
+    if qty_unit == "piece" or price_unit == "piece":
+        qty_unit = "piece"
+        price_unit = "piece"
+
+    raw_unit_price = raw.get("unit_price")
+    raw_price_kg = raw.get("price_per_kg")
+    if has_new_qty and raw_unit_price is not None:
+        unit_price = float(raw_unit_price)
+    elif raw_unit_price is not None and (raw.get("price_unit") is not None or raw_price_kg is None or float(raw_unit_price or 0.0) > 0.0):
+        unit_price = float(raw_unit_price)
+    else:
+        unit_price = float(raw_price_kg or 0.0)
+        if qty_unit != "piece" and not raw.get("price_unit"):
+            price_unit = "kg"
+
+    return {
+        "qty": qty,
+        "qty_unit": qty_unit,
+        "unit_price": unit_price,
+        "price_unit": price_unit,
+    }
+
+
+def format_bom_spec_summary(computed_items: list[dict[str, Any]], total_net_grams: float) -> str:
+    piece_items = [it for it in computed_items if it.get("qty_unit") == "piece"]
+    weight_items = [it for it in computed_items if it.get("qty_unit") != "piece"]
+    if piece_items and weight_items:
+        piece_named = " + ".join(f"{it['fruit_name']} {_fmt_qty_clean(it['qty'])}个" for it in piece_items)
+        return f"净重 {round(total_net_grams):.0f}g + {piece_named}"
+    if piece_items:
+        if len(piece_items) == 1:
+            return f"{_fmt_qty_clean(piece_items[0]['qty'])}个"
+        return " + ".join(f"{it['fruit_name']} {_fmt_qty_clean(it['qty'])}个" for it in piece_items)
+    return f"总净重 {round(total_net_grams):.0f}g"
+
+
 def calculate_fruit_cut_bom(
     conn: sqlite3.Connection,
     items: list[dict[str, Any]],
@@ -451,7 +521,7 @@ def calculate_fruit_cut_bom(
     custom_price: float | None = None,
 ) -> dict[str, Any]:
     """
-    多果品果切拼盘 BOM 成本精准核算（支持手动进价/进货台账最近价/凌家塘行情联动，双口径与售价反推）：
+    鲜果 / 果切单品 BOM 成本精准核算（支持 kg/斤/g/个 多单位、手动/进货台账/凌家塘行情联动，双口径与售价反推）：
     """
     if packaging_cost < 0:
         raise ValueError("包材成本不能为负数")
@@ -467,61 +537,97 @@ def calculate_fruit_cut_bom(
     total_net_grams = 0.0
     total_raw_grams = 0.0
     total_fruit_cost = 0.0
+    total_piece_qty = 0.0
+    has_piece_items = False
 
     for raw in items:
         fruit_name = str(raw.get("fruit_name") or "").strip()
         if not fruit_name:
             continue
-        grams = float(raw.get("grams") or 0.0)
-        if grams <= 0:
-            raise ValueError(f"原料【{fruit_name}】克重必须大于 0g")
+        norm = normalize_bom_item_raw(raw)
+        qty = norm["qty"]
+        qty_unit = norm["qty_unit"]
+        unit_price = norm["unit_price"]
+        price_unit = norm["price_unit"]
+
+        is_piece = qty_unit == "piece"
+        if qty <= 0:
+            unit_lbl = QTY_UNIT_LABELS.get(qty_unit, qty_unit)
+            raise ValueError(f"原料【{fruit_name}】用量必须大于 0{unit_lbl}")
         loss_pct = float(raw.get("process_loss_pct") or 0.0)
         if not (0.0 <= loss_pct < 95.0):
             raise ValueError(f"原料【{fruit_name}】加工损耗率须在 0% - 95% 之间")
+        if unit_price < 0:
+            raise ValueError(f"原料【{fruit_name}】进价不能为负数")
 
         p_source = str(raw.get("price_source") or "").strip()
         if p_source not in ("manual", "purchase", "market"):
             p_source = "market" if bool(raw.get("use_market_price", False)) else "manual"
 
         market_key = str(raw.get("market_fruit_name") or "").strip()
-        manual_kg = float(raw.get("price_per_kg") or 0.0)
-        if manual_kg < 0:
-            raise ValueError(f"原料【{fruit_name}】进价不能为负数")
 
-        matched_market = market_map.get(market_key or fruit_name) if p_source == "market" else None
-        matched_purchase = (purchase_map.get(market_key) or purchase_by_food.get(fruit_name)) if p_source == "purchase" else None
-
-        if matched_market:
-            eff_price_kg = matched_market["max_price"]
-            market_date = matched_market["price_date"]
-            price_source_out = "market"
-        elif matched_purchase:
-            eff_price_kg = matched_purchase["price_per_kg"]
-            market_date = matched_purchase["purchase_date"]
-            price_source_out = "purchase"
-        else:
-            eff_price_kg = round(manual_kg, 2)
+        if is_piece:
+            has_piece_items = True
+            price_source_out = "manual"
             market_date = None
-            price_source_out = p_source if p_source in ("manual", "purchase", "market") else "manual"
+            eff_unit_price = unit_price
+            eff_price_kg = eff_unit_price
+            price_per_gram = 0.0
+            net_grams = 0.0
+            raw_grams = 0.0
+            raw_qty = qty / (1.0 - loss_pct / 100.0)
+            item_cost = raw_qty * eff_unit_price
+            unit_cost_label = f"¥{eff_unit_price:.2f}/个"
+            total_piece_qty += qty
+        else:
+            matched_market = market_map.get(market_key or fruit_name) if p_source == "market" else None
+            matched_purchase = (purchase_map.get(market_key) or purchase_by_food.get(fruit_name)) if p_source == "purchase" else None
 
-        price_per_gram = eff_price_kg / 1000.0
-        raw_grams = grams / (1.0 - loss_pct / 100.0)
-        item_cost = raw_grams * price_per_gram
+            if matched_market:
+                eff_price_kg = float(matched_market["max_price"])
+                eff_unit_price = eff_price_kg * (PRICE_UNIT_TO_GRAMS[price_unit] / 1000.0)
+                market_date = matched_market["price_date"]
+                price_source_out = "market"
+            elif matched_purchase:
+                eff_price_kg = float(matched_purchase["price_per_kg"])
+                eff_unit_price = eff_price_kg * (PRICE_UNIT_TO_GRAMS[price_unit] / 1000.0)
+                market_date = matched_purchase["purchase_date"]
+                price_source_out = "purchase"
+            else:
+                eff_unit_price = unit_price
+                eff_price_kg = eff_unit_price * (1000.0 / PRICE_UNIT_TO_GRAMS[price_unit])
+                market_date = None
+                price_source_out = p_source if p_source in ("manual", "purchase", "market") else "manual"
 
-        total_net_grams += grams
-        total_raw_grams += raw_grams
+            price_per_gram = eff_price_kg / 1000.0
+            net_grams = qty * WEIGHT_TO_GRAMS[qty_unit]
+            raw_grams = net_grams / (1.0 - loss_pct / 100.0)
+            raw_qty = qty / (1.0 - loss_pct / 100.0)
+            item_cost = raw_grams * price_per_gram
+            unit_cost_label = f"¥{price_per_gram:.4f}/g"
+            total_net_grams += net_grams
+            total_raw_grams += raw_grams
+
         total_fruit_cost += item_cost
 
         computed_items.append(
             {
                 "fruit_name": fruit_name,
                 "market_fruit_name": market_key if price_source_out in ("market", "purchase") else "",
-                "grams": round(grams, 1),
+                "qty": round(qty, 3),
+                "qty_unit": qty_unit,
+                "qty_unit_label": QTY_UNIT_LABELS[qty_unit],
+                "raw_qty": round(raw_qty, 3),
+                "unit_price": round(eff_unit_price, 4),
+                "price_unit": price_unit,
+                "price_unit_label": PRICE_UNIT_LABELS[price_unit],
+                "unit_cost_label": unit_cost_label,
+                "grams": round(net_grams, 1),
                 "raw_grams": round(raw_grams, 1),
                 "process_loss_pct": round(loss_pct, 1),
                 "use_market_price": price_source_out == "market",
                 "price_source": price_source_out,
-                "price_per_kg": round(eff_price_kg, 2),
+                "price_per_kg": round(eff_price_kg, 4),
                 "price_per_gram": round(price_per_gram, 4),
                 "item_cost": round(item_cost, 2),
                 "market_date": market_date,
@@ -539,7 +645,8 @@ def calculate_fruit_cut_bom(
         target_markup_pct=target_markup_pct,
         custom_price=custom_price,
     )
-    cost_per_500g = round((total_cost / total_net_grams) * 500.0, 2) if total_net_grams > 0 else 0.0
+    cost_per_500g = round((total_cost / total_net_grams) * 500.0, 2) if (total_net_grams > 0 and not has_piece_items) else 0.0
+    spec_summary = format_bom_spec_summary(computed_items, total_net_grams)
 
     for ci in computed_items:
         ci["cost_share_pct"] = round((ci["item_cost"] / total_cost) * 100.0, 1) if total_cost > 0 else 0.0
@@ -548,6 +655,9 @@ def calculate_fruit_cut_bom(
         "items": computed_items,
         "total_net_grams": round(total_net_grams, 1),
         "total_raw_grams": round(total_raw_grams, 1),
+        "total_piece_qty": round(total_piece_qty, 3),
+        "has_piece_items": has_piece_items,
+        "spec_summary": spec_summary,
         "total_fruit_cost": total_fruit_cost,
         "packaging_cost": pkg,
         "total_cost": total_cost,
@@ -590,6 +700,7 @@ def list_fruit_cut_recipes(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             {
                 "id": rd["id"],
                 "name": rd["name"],
+                "category": str(rd.get("category") or "果切/拼盘"),
                 "box_spec": rd["box_spec"],
                 "packaging_cost": 0.0,
                 "target_margin_pct": calc["target_margin_pct"],
